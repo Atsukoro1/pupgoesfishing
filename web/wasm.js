@@ -1,6 +1,13 @@
 // The WebAssembly module and the buffer it shares with the page.
 
-const { instance } = await WebAssembly.instantiateStreaming(fetch("pup.wasm"));
+const { instance } = await WebAssembly.instantiateStreaming(fetch("pup.wasm")).catch((error) => {
+  // Browsers from before 2023 do not know all of its instructions.
+  const old = error instanceof WebAssembly.CompileError;
+  const note = document.querySelector("#offline");
+  note.textContent = old ? "This browser is too old for the game. Please update it." : "The game did not load. Please reload the page.";
+  note.hidden = false;
+  throw error;
+});
 
 /** The functions of crates/client/src/exports.rs. */
 export const pup = instance.exports;

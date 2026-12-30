@@ -30,6 +30,7 @@ for (const node of document.querySelectorAll("[data-icon]")) setIcon(node, node.
 // --- drawing ---------------------------------------------------------------
 
 let context;
+let image = null;
 let size = { w: 480, h: 270, scale: 2 };
 
 function fit() {
@@ -47,10 +48,14 @@ function fit() {
   tags.style.setProperty("--tall", `${36 * size.scale}px`);
 }
 
-function drawFrame() {
-  const address = pup.frame(performance.now());
-  const pixels = view(address, size.w * size.h * 4);
-  context.putImageData(new ImageData(pixels, size.w, size.h), 0, 0);
+function drawFrame(now) {
+  const address = pup.frame(now);
+  // The picture stays in one place until the window or the memory grows.
+  const old = image?.data;
+  if (old?.buffer !== pup.memory.buffer || old.byteOffset !== address || image.width !== size.w || image.height !== size.h) {
+    image = new ImageData(view(address, size.w * size.h * 4), size.w, size.h);
+  }
+  context.putImageData(image, 0, 0);
   net.pump();
 }
 
@@ -63,15 +68,17 @@ function placeTags() {
     seen.add(labels[n]);
     const x = Math.round(labels[n + 1] * size.scale);
     const y = Math.round(labels[n + 2] * size.scale);
+    if (p.x === x && p.y === y) continue;
     p.tag.style.transform = `translate(${x}px, ${y}px)`;
-    p.tag.hidden = false;
     [p.x, p.y] = [x, y];
   }
+  let talking = false;
   for (const [id, p] of state.pups) {
-    if (!seen.has(id)) p.tag.hidden = true;
+    if (p.tag.hidden === seen.has(id)) p.tag.hidden = !seen.has(id);
     if (p.saying) spell(p);
+    talking ||= !!p.saying;
   }
-  stackBubbles();
+  if (talking) stackBubbles();
 }
 
 /** Where pups sit close together, older bubbles make room for new ones. */
@@ -85,7 +92,8 @@ function stackBubbles() {
     let bottom = p.y;
     for (let o = inTheWay(bottom); o; o = inTheWay(bottom)) bottom = o.bottom - o.height - 8;
     placed.push({ x: p.x, bottom, width, height });
-    p.bubble.style.setProperty("--up", `${p.y - bottom}px`);
+    if (p.saying.up !== p.y - bottom) p.bubble.style.setProperty("--up", `${p.y - bottom}px`);
+    p.saying.up = p.y - bottom;
   }
 }
 
@@ -162,17 +170,25 @@ setInterval(() => {
 let broken = false;
 let lastInput = 0;
 let lastDrawn = 0;
+// How many milliseconds a frame takes to draw, and whether that is too long
+// for even 45 a second.
+let effort = 0;
+let slow = false;
 
 function loop(now) {
   if (broken) return;
   requestAnimationFrame(loop);
   // Half as many frames when nobody has touched anything for a while: the
   // game is meant to stay open next to work.
-  const calm = now - lastInput > 20_000 && !state.bite && !state.reel;
-  if (calm && now - lastDrawn < 30) return;
+  const calm = now - lastInput > 60_000 && !state.bite && !state.reel;
+  // Screens with more than 100 pictures a second get every second one: pixel
+  // art does not look any smoother, and the computer stays cool.
+  // A computer that is far too slow gets 30, evenly, instead of hiccups.
+  if (now - lastDrawn < (calm || slow ? 30 : 10)) return;
   lastDrawn = now;
+  const started = performance.now();
   try {
-    drawFrame();
+    drawFrame(now);
   } catch (error) {
     broken = true;
     net.stop();
@@ -183,6 +199,8 @@ function loop(now) {
   placeTags();
   aim();
   showClock();
+  effort += (performance.now() - started - effort) * 0.03;
+  slow = effort > (slow ? 18 : 22);
 }
 
 // --- events from the game --------------------------------------------------

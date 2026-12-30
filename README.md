@@ -16,7 +16,7 @@ sh build.sh
 ./target/release/pup-server
 ```
 
-Then open http://localhost:8080. Building needs Rust with the
+Then open http://localhost:8080 in a browser from 2023 or newer. Building needs Rust with the
 `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`).
 
 ## Settings of the server
@@ -43,7 +43,9 @@ the container.
   the messages and the lake's clock (Prague time)
 - `crates/server`: the shared world and the saved pups
 - `crates/client`: the game itself, compiled to WebAssembly. All art is drawn by
-  this code: `art_props.rs`, `ground.rs`, `scene.rs`, and the pups and fish
+  this code: `art_props.rs`, `ground.rs`, `scene.rs`, and the pups and fish.
+  `backdrop.rs` keeps ground, water and mist between frames, and `mood.rs` lays
+  the atmosphere of a place over the picture
 - `web`: the page and its windows
   - `skin.js` paints every frame, button and slot of the interface and hands them
     to `style.css` as images; `feel.js` adds sounds, tooltips and pointers

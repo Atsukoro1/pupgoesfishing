@@ -17,6 +17,7 @@ use axum::http::header::CACHE_CONTROL;
 use axum::middleware::map_response;
 use axum::response::Response;
 use axum::routing::any;
+use axum::serve::ListenerExt;
 use db::Db;
 use game::{Game, TICK_MS};
 use pup_shared::proto::{ClientMsg, MAX_CLIENT_FRAME, ServerMsg};
@@ -214,6 +215,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(world);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("Pup goes fishing is running on http://{}", listener.local_addr()?);
+    // Steps are tiny messages. Without this the system holds them back to send
+    // several together, and everybody else walks in jumps.
+    let listener = listener.tap_io(|connection| {
+        let _ = connection.set_nodelay(true);
+    });
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
             eprintln!("web server stopped: {e}");

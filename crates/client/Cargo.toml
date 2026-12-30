@@ -9,3 +9,4 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 pup-shared = { path = "../shared" }
+wide = "1.8.0"

@@ -326,6 +326,7 @@ fn scenes() {
         (camp.0 - 6, camp.1 - 27, [13, 0, 0, 3, 0], Dir::Down, true, None),
         (camp.0 + 8, camp.1 + 22, [10, 11, 0, 0, 0], Dir::Up, true, None),
     ];
+    shot(&mut scene, "campfire_day.png", (camp.0 - 30, camp.1 - 12), 10.5, 0.0, &circle);
     shot(&mut scene, "campfire_night.png", (camp.0, camp.1 - 12), 22.0, 0.0, &circle);
 
     // An evening with toys on the meadow by the fire.
@@ -356,6 +357,7 @@ fn scenes() {
         (west - 46, 35 * 16 + 12, [8, 12, 0, 0, 2], Dir::Down, true, Some((6, 44))),
     ];
     shot(&mut scene, "reeds_dawn.png", (west - 10, 35 * 16), 6.3, 0.0, &reeds);
+    shot(&mut scene, "beams_morning.png", (34 * 16, 35 * 16), 7.5, 0.0, &[]);
     shot(&mut scene, "sleeper_day.png", (28 * 16 + 30, 58 * 16), 15.5, 0.0, &[]);
     shot(&mut scene, "sleeper_night.png", (28 * 16 + 30, 58 * 16), 22.0, 0.0, &[]);
     let visitor = |x: i32, y: i32| [(x, y, [3, 2, 7, 3, 0], Dir::Up, false, None)];

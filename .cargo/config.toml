@@ -1,0 +1,4 @@
+# Browsers since the spring of 2023 can work on several numbers at once. The
+# light and the atmosphere (`pairs.rs`) are written for that.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

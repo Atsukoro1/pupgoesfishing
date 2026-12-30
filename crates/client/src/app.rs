@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 
 const SEND_EVERY_MS: f64 = 100.0;
+/// How far behind the last message other pups are drawn.
+const BEHIND_SECS: f32 = 0.2;
 const PRIZE_MS: f64 = 2600.0;
 const EMOTE_MS: f64 = 3200.0;
 const MARK_MS: f64 = 700.0;
@@ -51,6 +53,9 @@ struct Actor {
     /// Where it is drawn; follows the last known position smoothly.
     x: f32,
     y: f32,
+    /// How fast it follows, in pixels per second, and where it looks.
+    speed: f32,
+    dir: Dir,
     art: HashMap<(u8, Frame, bool), Canvas>,
     emote: Option<(u8, f64)>,
     prize: Option<(u16, f64)>,
@@ -83,6 +88,8 @@ pub struct App {
     pub scene: Scene,
     /// Milliseconds since the page opened.
     now: f64,
+    /// When the last frame was drawn.
+    drawn: f64,
     /// Server time and the page's time when it was received.
     clock: (u64, f64),
     actors: BTreeMap<u32, Actor>,
@@ -105,6 +112,9 @@ pub struct App {
     bite: Option<u32>,
     reeling: Option<Reeling>,
     camera: (f32, f32),
+    /// The camera's place in whole pixels, seen from the player. Rounding the
+    /// two apart would make the pup tremble on the screen while it walks.
+    lead: (i32, i32),
     /// For every point of the grid whether a pup can stand there, and whether
     /// it can go on to the point below.
     walk_grid: Vec<(bool, bool)>,
@@ -154,6 +164,7 @@ impl App {
         App {
             scene,
             now: 0.0,
+            drawn: 0.0,
             clock: (unix_ms, 0.0),
             actors: BTreeMap::new(),
             toys: BTreeMap::new(),
@@ -171,6 +182,7 @@ impl App {
             bite: None,
             reeling: None,
             camera,
+            lead: (0, 0),
             walk_grid,
             log: HashMap::new(),
             owned: HashSet::new(),
@@ -384,12 +396,13 @@ impl App {
         } else {
             if me {
                 self.sent = p.motion;
-                self.camera = (p.motion.x as f32, p.motion.y as f32);
+                self.look_at(p.motion.x as f32, p.motion.y as f32);
             }
             let (x, y) = (p.motion.x as f32, p.motion.y as f32);
             // Whoever is already fishing threw the line out long ago.
             let cast_at = self.now - 60_000.0;
-            let actor = Actor { x, y, art: HashMap::new(), emote: None, prize: None, cast_at, talks: 0.0, player: p };
+            let dir = p.motion.dir;
+            let actor = Actor { x, y, speed: 0.0, dir, art: HashMap::new(), emote: None, prize: None, cast_at, talks: 0.0, player: p };
             self.actors.insert(actor.player.id, actor);
         }
         self.event("player", &fields);
@@ -520,7 +533,7 @@ impl App {
         }
         let Some(a) = self.mine() else { return };
         let from = (a.x as i32, a.y as i32);
-        let cam = self.scene.camera((self.camera.0 as i32, self.camera.1 as i32));
+        let cam = self.scene.camera(self.centre());
         let to = (sx + cam.0, sy + cam.1);
         self.stop_plans();
         if let Some(owner) = self.toy_at(to) {
@@ -605,7 +618,7 @@ impl App {
     /// What a click at a point of the screen would do: 0 nothing, 1 walk,
     /// 2 cast, 3 sit down, 4 use a toy.
     pub fn pointing(&self, sx: i32, sy: i32) -> u32 {
-        let cam = self.scene.camera((self.camera.0 as i32, self.camera.1 as i32));
+        let cam = self.scene.camera(self.centre());
         let to = (sx + cam.0, sy + cam.1);
         if self.mine().is_none() {
             0
@@ -939,6 +952,15 @@ impl App {
             if map.walkable(at(a.x), at(a.y + dy)) {
                 a.y += dy;
             }
+            // Down a slope both directions step in the same frame, or the pup
+            // would climb a staircase.
+            if dx.abs() == dy.abs() && (a.x, a.y) != before {
+                let part = if dx * dy > 0.0 { a.x.fract() } else { (1.0 - a.x.fract()).min(0.999) };
+                let y = a.y.floor() + part;
+                if map.walkable(at(a.x), at(y)) {
+                    a.y = y;
+                }
+            }
             motion.dir = facing(dx, dy);
             motion.pose = Pose::Walk;
             motion.x = a.x.round() as u16;
@@ -973,6 +995,34 @@ impl App {
         }
     }
 
+    /// Moves the camera at once.
+    fn look_at(&mut self, x: f32, y: f32) {
+        self.camera = (x, y);
+        self.lead = self.lead_now(0.0);
+    }
+
+    /// The new `lead`. It stays while the camera is less than `slack` off, so
+    /// that it does not flicker between two pixels.
+    fn lead_now(&self, slack: f32) -> (i32, i32) {
+        let Some(a) = self.mine() else { return (0, 0) };
+        let step = |camera: f32, pup: f32, old: i32| {
+            let new = camera - pup;
+            if (new - old as f32).abs() <= slack { old } else { new.round() as i32 }
+        };
+        (step(self.camera.0, a.x, self.lead.0), step(self.camera.1, a.y, self.lead.1))
+    }
+
+    /// The point of the world in the middle of the screen.
+    fn centre(&self) -> (i32, i32) {
+        match self.mine() {
+            Some(a) => (a.x as i32 + self.lead.0, a.y as i32 + self.lead.1),
+            None => (self.camera.0 as i32, self.camera.1 as i32),
+        }
+    }
+
+    /// The others stay a moment behind what the server says. How fast they
+    /// follow depends on how far behind they are, so messages that come late
+    /// or two at once do not make them stop and jump.
     fn follow_others(&mut self, dt: f32) {
         for (id, a) in &mut self.actors {
             if Some(*id) == self.me {
@@ -980,20 +1030,29 @@ impl App {
             }
             let (dx, dy) = (a.player.motion.x as f32 - a.x, a.player.motion.y as f32 - a.y);
             let far = (dx * dx + dy * dy).sqrt();
-            // A little faster than walking when behind, so nobody lags forever.
-            let step = WALK_SPEED as f32 * dt * (1.0 + (far / 14.0).min(3.0) * 0.5);
-            if far <= step || far > 120.0 {
+            let walk = WALK_SPEED as f32;
+            let wanted = if far < 0.01 { 0.0 } else { (far / BEHIND_SECS).clamp(walk * 0.4, walk * 3.0) };
+            a.speed += (wanted - a.speed) * (1.0 - (-dt * 10.0).exp());
+            let step = a.speed.max(walk * 0.3) * dt;
+            if far <= step || far > 160.0 {
                 (a.x, a.y) = (a.player.motion.x as f32, a.player.motion.y as f32);
+                a.dir = a.player.motion.dir;
             } else {
                 a.x += dx / far * step;
                 a.y += dy / far * step;
+                if far > 3.0 {
+                    a.dir = facing(dx, dy);
+                }
             }
         }
     }
 
     /// Advances and draws the game.
     pub fn frame(&mut self, now: f64) {
-        let dt = ((now - self.now) / 1000.0).clamp(0.0, 0.1) as f32;
+        // Messages between two frames move `now` too, but not the pups.
+        let dt = ((now - self.drawn) / 1000.0).clamp(0.0, 0.1) as f32;
+        self.drawn = now;
+        let now = now.max(self.now);
         let before = std::mem::replace(&mut self.now, now);
         if self.mine().is_some_and(|a| a.player.bobber.is_some() && a.cast_at > before && a.cast_at <= now) {
             self.sound("cast");
@@ -1024,6 +1083,7 @@ impl App {
         let ease = 1.0 - (-dt * 5.0).exp();
         self.camera.0 += (target.0 - self.camera.0) * ease;
         self.camera.1 += (target.1 - self.camera.1) * ease;
+        self.lead = self.lead_now(0.75);
         self.draw();
     }
 
@@ -1033,6 +1093,7 @@ impl App {
         let mut breaths = Vec::new();
         for (id, a) in &mut self.actors {
             let m = a.player.motion;
+            let dir = if Some(*id) == self.me { m.dir } else { a.dir };
             let clock = now as u64 + *id as u64 * 977;
             let blink = clock % 4300 < 130;
             let moving = (a.x - m.x as f32).abs() + (a.y - m.y as f32).abs() > 1.5;
@@ -1050,8 +1111,8 @@ impl App {
             // Tails wag now and then, and always over a fish.
             let excited = a.prize.is_some_and(|p| now - p.1 < PRIZE_MS) || clock % 9000 < 2200;
             let wag = excited && clock / 170 % 2 == 0;
-            let key = (m.dir as u8, frame, wag);
-            a.art.entry(key).or_insert_with(|| art_pup::draw(&a.player.look, m.dir, frame, wag));
+            let key = (dir as u8, frame, wag);
+            a.art.entry(key).or_insert_with(|| art_pup::draw(&a.player.look, dir, frame, wag));
             if let Some((species, _)) = a.prize
                 && let Some(s) = fish::get(species)
             {
@@ -1089,7 +1150,7 @@ impl App {
             })
             .collect();
         let view = View {
-            centre: (self.camera.0 as i32, self.camera.1 as i32),
+            centre: self.centre(),
             clock: now as u64 as u32 & 0x3FFF_FFFF,
             now_ms: self.server_ms(),
             minute: self.minute(),
@@ -1109,7 +1170,7 @@ impl App {
 
     /// Player ids with the screen position above their heads.
     pub fn labels(&self) -> Vec<[i32; 3]> {
-        let cam = self.scene.camera((self.camera.0 as i32, self.camera.1 as i32));
+        let cam = self.scene.camera(self.centre());
         let (w, h) = (self.scene.frame.w, self.scene.frame.h);
         self.actors
             .iter()
@@ -1342,13 +1403,79 @@ mod tests {
     }
 
     #[test]
+    fn messages_do_not_slow_the_pup_down() {
+        let walk = |messages: bool| {
+            let mut app = joined();
+            app.frame(16.0);
+            let start = app.mine().unwrap().y;
+            app.set_keys(key::UP);
+            for n in 2..40 {
+                if messages {
+                    app.on_server(&ServerMsg::Moved(vec![]).encode(), n as f64 * 16.0 - 3.0);
+                }
+                app.frame(n as f64 * 16.0);
+            }
+            start - app.mine().unwrap().y
+        };
+        assert_eq!(walk(true), walk(false));
+    }
+
+    #[test]
+    fn a_walking_pup_does_not_tremble_on_the_screen() {
+        let mut app = joined();
+        app.scene.resize(200, 120);
+        let mut turns = 0;
+        let (mut last, mut way) = (None, 0);
+        app.set_keys(key::UP);
+        for n in 1..90 {
+            // Frames never come perfectly even.
+            app.frame(n as f64 * 16.7 + (n % 3) as f64);
+            let y = app.labels()[0][2];
+            let step = y - last.replace(y).unwrap_or(y);
+            if step != 0 {
+                turns += (step.signum() == -way) as i32;
+                way = step.signum();
+            }
+        }
+        assert!(turns <= 1, "it went back and forth {turns} times");
+    }
+
+    #[test]
+    fn others_walk_evenly_when_messages_come_unevenly() {
+        let mut app = joined();
+        let mut other = Player { id: 9, ..app.mine().unwrap().player.clone() };
+        app.on_player(other.clone());
+        let mut rng = pup_shared::rng::Rng::new(3);
+        // Steps are made every 100 ms and arrive up to 90 ms late.
+        let start = other.motion.x;
+        let mut post: Vec<(f64, u16)> =
+            (1..30).map(|n| (n as f64 * 100.0 + rng.below(90) as f64, start + n * 7)).collect();
+        post.reverse();
+        let (mut slowest, mut fastest) = (f32::MAX, 0.0f32);
+        for n in 1..180 {
+            let now = n as f64 * 16.0;
+            while post.last().is_some_and(|p| p.0 <= now) {
+                other.motion.x = post.pop().unwrap().1;
+                app.on_server(&ServerMsg::Moved(vec![(9, other.motion)]).encode(), now);
+            }
+            let before = app.actors[&9].x;
+            app.frame(now);
+            let speed = (app.actors[&9].x - before) / 0.016;
+            if (60..180).contains(&n) {
+                (slowest, fastest) = (slowest.min(speed), fastest.max(speed));
+            }
+        }
+        assert!(slowest > 35.0 && fastest < 115.0, "between {slowest} and {fastest} pixels per second");
+    }
+
+    #[test]
     fn clicking_far_water_walks_there_and_casts() {
         let mut app = joined();
         app.frame(16.0);
         drain(&mut app);
         // The deep water off the end of the south dock.
         let (x, y) = (app.scene.map.spawn.0, 640);
-        let cam = app.scene.camera((app.camera.0 as i32, app.camera.1 as i32));
+        let cam = app.scene.camera(app.centre());
         app.click(x - cam.0, y - cam.1);
         let mut casts = Vec::new();
         for n in 1..1_200 {
@@ -1363,8 +1490,8 @@ mod tests {
     fn clicking_a_cushion_sits_down_on_it() {
         let mut app = joined();
         let seat = app.scene.map.objects.iter().find(|o| o.kind == Prop::Cushion).map(|o| (o.x, o.y)).unwrap();
-        app.camera = (seat.0 as f32, seat.1 as f32);
-        let cam = app.scene.camera(seat);
+        app.look_at(seat.0 as f32, seat.1 as f32);
+        let cam = app.scene.camera(app.centre());
         app.click(seat.0 - cam.0, seat.1 - 3 - cam.1);
         for n in 1..4_000 {
             app.frame(n as f64 * 16.0);
@@ -1443,8 +1570,8 @@ mod tests {
             tries += 1;
             let a = app.mine().unwrap();
             let from = (a.x as i32, a.y as i32);
-            app.camera = (to.0 as f32, to.1 as f32);
-            let cam = app.scene.camera(to);
+            app.look_at(to.0 as f32, to.1 as f32);
+            let cam = app.scene.camera(app.centre());
             app.click(to.0 - cam.0, to.1 - cam.1);
             let end = app.path.first().copied().unwrap_or(from);
             for _ in 0..3000 {

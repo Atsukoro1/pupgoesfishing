@@ -51,8 +51,10 @@ fn output(bytes: &[u8]) -> usize {
 
 /// Pixels as the browser wants them: red, green, blue, alpha.
 fn rgba(c: &Canvas, out: &mut Vec<u8>) {
-    out.clear();
-    out.extend(c.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]));
+    out.resize(c.px.len() * 4, 0);
+    for (p, to) in c.px.iter().zip(out.as_chunks_mut::<4>().0) {
+        *to = p.rotate_left(8).to_be_bytes();
+    }
 }
 
 fn picture(c: &Canvas) -> usize {

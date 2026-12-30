@@ -9,12 +9,11 @@ pub const INK: u32 = 0x1E1A2E;
 
 /// Blends from `a` to `b`; `t` goes from 0 to 256.
 pub fn mix(a: u32, b: u32, t: i32) -> u32 {
-    let t = t.clamp(0, 256);
-    let channel = |shift: u32| {
-        let (x, y) = ((a >> shift & 255) as i32, (b >> shift & 255) as i32);
-        ((x + (y - x) * t / 256) as u32) << shift
-    };
-    channel(16) | channel(8) | channel(0)
+    let t = t.clamp(0, 256) as u32;
+    // Red and blue at once: they are far enough apart not to meet.
+    let red_blue = (a & 0xFF00FF) * (256 - t) + (b & 0xFF00FF) * t + 0x80_0080;
+    let green = (a & 0xFF00) * (256 - t) + (b & 0xFF00) * t + 0x8000;
+    red_blue >> 8 & 0xFF00FF | green >> 8 & 0xFF00
 }
 
 /// Darker below 100 percent, lighter above it.

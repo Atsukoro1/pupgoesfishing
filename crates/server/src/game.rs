@@ -20,6 +20,9 @@ use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc::Sender;
 
 pub const TICK_MS: u64 = 100;
+/// Pups tell where they are ten times a second, so one step is about seven
+/// pixels. This leaves room for a message or two that got lost.
+const LONGEST_STEP: f32 = 48.0;
 const MAX_PLAYERS: usize = 300;
 const EMOTES: u8 = 8;
 /// The weather is decided anew for each block of this length.
@@ -226,7 +229,9 @@ impl Game {
             frames: Bucket::new(120.0, 40.0, now),
             actions: Bucket::new(10.0, 2.0, now),
             chats: Bucket::new(5.0, 0.5, now),
-            steps: Bucket::new(160.0, proto::WALK_SPEED as f32 * 1.3, now),
+            // Enough for the steps of five seconds at once: a slow connection
+            // delivers them together, and the pup must not be thrown back.
+            steps: Bucket::new(proto::WALK_SPEED as f32 * 5.0, proto::WALK_SPEED as f32 * 1.3, now),
         };
         let me = session.player(id);
         let others: Vec<_> = self.players.iter().map(|(id, s)| s.player(*id)).collect();
@@ -316,8 +321,9 @@ impl Game {
         let from = s.motion;
         if (to.x, to.y) != (from.x, from.y) {
             let (dx, dy) = (to.x as f32 - from.x as f32, to.y as f32 - from.y as f32);
-            let allowed = self.map.walkable(to.x as i32, to.y as i32)
-                && s.steps.take((dx * dx + dy * dy).sqrt(), now);
+            let far = (dx * dx + dy * dy).sqrt();
+            let allowed =
+                far <= LONGEST_STEP && self.map.walkable(to.x as i32, to.y as i32) && s.steps.take(far, now);
             if !allowed {
                 return self.send(id, &ServerMsg::MoveBack(from));
             }
@@ -730,6 +736,20 @@ mod tests {
         assert!(g.players[&c.id].line.is_some(), "sitting down keeps the line out");
         g.handle(c.id, ClientMsg::Move(Motion { x: sit.x + 4, ..sit }), T0 + 500);
         assert!(g.players[&c.id].line.is_none());
+    }
+
+    #[test]
+    fn steps_may_arrive_late_and_all_at_once() {
+        let mut g = game();
+        let mut c = join(&mut g, "", "Rex", T0);
+        c.read();
+        let start = g.players[&c.id].motion;
+        // Four seconds of walking to and fro, held back by the network.
+        for n in 1..=40 {
+            let x = start.x + if n % 2 == 0 { 0 } else { 7 };
+            g.handle(c.id, ClientMsg::Move(Motion { x, pose: Pose::Walk, ..start }), T0 + 4_000);
+        }
+        assert!(!c.read().iter().any(|m| matches!(m, ServerMsg::MoveBack(_))));
     }
 
     #[test]

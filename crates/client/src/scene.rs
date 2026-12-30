@@ -5,11 +5,15 @@
 use crate::art_props::{self, FALL, SLEEPER_CHIMNEY, SLEEPER_NOSE, Sprite, watcher_eye};
 use crate::art_pup;
 use crate::art_toys;
+use crate::backdrop::{Backdrop, Painter, Textures, tex, tones};
 use crate::canvas::{Canvas, LIT, OPAQUE, bayer, mix, shade};
 use crate::ground::{Ground, SHADED, WORLD_H, WORLD_W};
-use crate::light::{WATER_STEPS, around, daylight, lit_by, sky, water};
+use crate::light::{around, daylight, lit_by, sky};
+use crate::mood::Mood;
+use crate::pairs::Bgr;
 use pup_shared::map::{H, Map, Prop, TILE, Tile, W, hash, noise};
 use pup_shared::rules;
+use std::collections::HashMap;
 
 /// A pup as it appears this frame.
 pub struct PupView<'a> {
@@ -125,16 +129,15 @@ impl Standing {
 }
 
 /// The light at one moment, for the cold and the warm side.
-struct Hour {
+pub struct Hour {
     cold: [i32; 3],
     warm: [i32; 3],
     /// 0.0 by day to 1.0 in the middle of the night.
-    dark: f32,
+    pub dark: f32,
 }
 
-const TEX: i32 = 128;
 /// The moon that lies in the lake.
-const MOON: (i32, i32, i32) = (780, 574, 92);
+pub const MOON: (i32, i32, i32) = (780, 574, 92);
 /// The whale carries a light of its own, a little dimmer than the day.
 const GHOST: [i32; 3] = [226, 232, 256];
 const WHALE_EVERY_MS: u64 = 9 * 60 * 1000;
@@ -153,44 +156,38 @@ pub struct Scene {
     lamps: Vec<Light>,
     fires: Vec<(i32, i32)>,
     sleeper: (i32, i32),
-    /// Soft noise that repeats every `TEX` pixels, for waves, clouds and fog.
-    waves: Vec<u8>,
-    clouds: Vec<u8>,
-    glow: Vec<[i32; 3]>,
+    noise: Textures,
+    backdrop: Backdrop,
+    /// For every row of the world, where the sky can be seen.
+    gaps: Vec<Vec<(i32, i32)>>,
+    /// The light on every pixel of the screen.
+    glow: Vec<Bgr>,
+    /// How round lights fade, by their radius.
+    halos: HashMap<i32, Halo>,
+    mood: Mood,
 }
 
-/// Noise that tiles, with its own cell width and height.
-fn tiling_noise(cw: i32, ch: i32, seed: u32) -> Vec<f32> {
-    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
-    let at = |x: i32, y: i32| {
-        hash(x.rem_euclid(TEX / cw), y.rem_euclid(TEX / ch), seed) as f32 / u32::MAX as f32
-    };
-    (0..TEX * TEX)
-        .map(|i| {
-            let (x, y) = (i % TEX, i / TEX);
-            let (gx, gy) = (x / cw, y / ch);
-            let tx = smooth((x % cw) as f32 / cw as f32);
-            let ty = smooth((y % ch) as f32 / ch as f32);
-            let top = at(gx, gy) + (at(gx + 1, gy) - at(gx, gy)) * tx;
-            let bottom = at(gx, gy + 1) + (at(gx + 1, gy + 1) - at(gx, gy + 1)) * tx;
-            top + (bottom - top) * ty
-        })
-        .collect()
+/// A quarter of a round light, in sixteenths of the steps it fades in.
+struct Halo {
+    wide: i32,
+    level: Vec<u8>,
 }
 
-fn blended(parts: &[(i32, i32, u32, f32)]) -> Vec<u8> {
-    let layers: Vec<_> =
-        parts.iter().map(|&(w, h, seed, share)| (tiling_noise(w, h, seed), share)).collect();
-    (0..(TEX * TEX) as usize)
-        .map(|i| (layers.iter().map(|(l, share)| l[i] * share).sum::<f32>() * 255.0) as u8)
-        .collect()
+impl Halo {
+    fn new(radius: i32) -> Self {
+        let (wide, tall) = (radius + 1, radius * 4 / 5 + 1);
+        let level = (0..wide * tall)
+            .map(|i| {
+                let (dx, dy) = ((i % wide) as f32, (i / wide) as f32 * 1.25);
+                let near = (1.0 - (dx * dx + dy * dy).sqrt() / radius as f32).max(0.0);
+                (near * near * 1.15 * 7.0 * 16.0) as u8
+            })
+            .collect();
+        Halo { wide, level }
+    }
 }
 
-fn tex(t: &[u8], x: i32, y: i32) -> i32 {
-    t[((y & (TEX - 1)) * TEX + (x & (TEX - 1))) as usize] as i32
-}
-
-const FOAM: u32 = 0xF4FBF6;
+pub const FOAM: u32 = 0xF4FBF6;
 
 impl Scene {
     pub fn new(width: i32, height: i32) -> Self {
@@ -298,6 +295,21 @@ impl Scene {
         }
         standing.sort_by_key(|s| (s.front(), s.x));
 
+        let gaps = (0..WORLD_H)
+            .map(|y| {
+                let row = (y * WORLD_W) as usize;
+                let open = |x: i32| ground.land[row + x as usize] < OPAQUE && ground.depth[row + x as usize] == 0;
+                let mut found: Vec<(i32, i32)> = Vec::new();
+                for x in (0..WORLD_W).filter(|&x| open(x)) {
+                    match found.last_mut() {
+                        Some(gap) if gap.1 == x => gap.1 += 1,
+                        _ => found.push((x, x + 1)),
+                    }
+                }
+                found
+            })
+            .collect();
+
         Scene {
             map,
             frame: Canvas::new(width, height),
@@ -310,15 +322,20 @@ impl Scene {
             lamps,
             fires,
             sleeper,
-            waves: blended(&[(32, 16, 1, 0.6), (16, 8, 2, 0.4)]),
-            clouds: blended(&[(64, 64, 3, 0.55), (32, 32, 4, 0.3), (16, 16, 5, 0.15)]),
-            glow: vec![[0; 3]; (width * height) as usize],
+            noise: Textures::new(),
+            backdrop: Backdrop::new(width, height),
+            gaps,
+            glow: lights(width, height),
+            halos: HashMap::new(),
+            mood: Mood::new(width, height),
         }
     }
 
     pub fn resize(&mut self, width: i32, height: i32) {
         self.frame = Canvas::new(width, height);
-        self.glow = vec![[0; 3]; (width * height) as usize];
+        self.backdrop = Backdrop::new(width, height);
+        self.mood = Mood::new(width, height);
+        self.glow = lights(width, height);
     }
 
     /// How warm a place is, how near the fire and how near the star whale,
@@ -352,89 +369,29 @@ impl Scene {
         self.draw_standing(cam, view, pups, toys);
         self.draw_whale(cam, view, false);
         self.draw_smoke(cam, view.clock);
-        self.draw_fog(cam, view, &hour);
+        self.draw_fog(cam, &hour);
         self.draw_jellies(cam, view.clock);
         self.draw_drifting(cam, view);
         self.light_up(cam, view, &hour, pups, toys);
+        self.mood.lay(&mut self.frame, cam, view, &hour, &self.ground, &self.backdrop, &self.glow);
         self.draw_rain(cam, view);
         self.draw_notes(cam, view, toys);
         self.draw_overhead(cam, view, pups);
     }
 
     fn draw_ground(&mut self, cam: (i32, i32), view: &View, hour: &Hour) {
-        let t = view.clock as i32;
-        let (slow, fast, down) = (t / 210, t / 150, t / 500);
-        let breath = (t as f32 / 900.0).sin() * 3.0;
-        let waters = water(view.minute, view.rain);
+        self.backdrop.follow(cam, &Painter::new(&self.ground, &self.noise, view, hour));
         let heavens = sky(view.minute);
-        let moon = Moon::of(view);
         let night = (hour.dark * 256.0) as i32;
+        let w = self.frame.w;
         for sy in 0..self.frame.h {
-            let y = sy + cam.1;
-            for sx in 0..self.frame.w {
-                let x = sx + cam.0;
-                let i = (y * WORLD_W + x) as usize;
-                let land = self.ground.land[i];
-                if land >= OPAQUE {
-                    self.frame.px[(sy * self.frame.w + sx) as usize] = land;
-                    continue;
-                }
-                let depth = self.ground.depth[i] as i32;
-                if depth == 0 {
-                    let color = self.sky_at(sx + cam.0 * 3 / 5, sy + cam.1 * 3 / 5, t, &heavens, night);
-                    self.frame.glow(sx, sy, color);
-                    continue;
-                }
-
-                // Slow marbled currents, like ink in water.
-                let a = tex(&self.clouds, x + slow, y * 2 + down);
-                let b = tex(&self.waves, (x - fast + y / 3) / 2 + 37, y - down);
-                let current = a * 5 + b * 2 + depth * 2;
-                let band = current / 170;
-                let warm = self.ground.warm[i] as i32;
-                let step = (warm * (WATER_STEPS as i32 - 1) + (bayer(x, y) - 8) * 12 + 128) / 255;
-                let tones = &waters[step.clamp(0, WATER_STEPS as i32 - 1) as usize];
-                let level = depth + (b - 128) / 7 + (bayer(x, y) - 8) / 2;
-                let mut color = tones[match level {
-                    ..=22 => 0,
-                    ..=54 => 1,
-                    ..=98 => 2,
-                    ..=144 => 3,
-                    ..=206 => 4,
-                    _ => 5,
-                }];
-                if band % 2 == 0 {
-                    color = shade(color, 107);
-                }
-                // A shimmer of oil in wide patches.
-                let sheen = tex(&self.clouds, (x + y) / 3 + down * 2, (y - x / 2) / 2 + 40) - 128;
-                if sheen > 0 {
-                    let oil = mix(0x74E0CE, 0xF9A9C4, (warm * 2 - 128).clamp(0, 256));
-                    color = mix(color, oil, sheen);
-                }
-                let mut shining = 0;
-
-                // The moon lies deep below, bent by the waves above it.
-                if let Some((light, strength)) = moon.at(x + (b - 128) / 14, y + (a - 128) / 18) {
-                    color = mix(color, light, strength);
-                    shining = shining.max(strength * night / 256);
-                }
-
-                // Foam that comes and goes along the shore, and glows at night.
-                let foam = depth as f32 - 7.0 - breath - (b - 128) as f32 / 14.0;
-                if depth < 5 || (0.0..3.4).contains(&foam) {
-                    color = mix(color, FOAM, if depth < 5 { 190 } else { 120 });
-                    shining = shining.max(night * 150 / 256);
-                }
-                if land == SHADED {
-                    color = shade(color, 70);
-                }
-                if shining > 0 {
-                    let dark = lit_by(color, hour.at(warm));
-                    let tint = if warm > 128 { 0xFFC2DE } else { 0x8CF6F0 };
-                    self.frame.glow(sx, sy, mix(dark, mix(color, tint, 90), shining));
-                } else {
-                    self.frame.set(sx, sy, color);
+            let (y, from) = (sy + cam.1, (sy * w) as usize);
+            self.backdrop.copy_colors(y, &mut self.frame.px[from..][..w as usize]);
+            for &(left, right) in &self.gaps[y as usize] {
+                for sx in (left - cam.0).max(0)..(right - cam.0).min(w) {
+                    let color =
+                        self.sky_at(sx + cam.0 * 3 / 5, sy + cam.1 * 3 / 5, view.clock as i32, &heavens, night);
+                    self.frame.px[from + sx as usize] = LIT | color;
                 }
             }
         }
@@ -449,8 +406,8 @@ impl Scene {
             return if twinkle { [0xFFFFFF, 0xCFE0FF, 0xFFE3F2][(r >> 20) as usize % 3] } else { tones[4] };
         }
         let drift = t / 420;
-        let a = tex(&self.clouds, (x + drift + y / 3) / 2, y - x / 4);
-        let b = tex(&self.clouds, (x - y / 2) / 4 + 50, (y + x / 5) / 2 - drift / 2);
+        let a = tex(&self.noise.clouds, (x + drift + y / 3) / 2, y - x / 4);
+        let b = tex(&self.noise.clouds, (x - y / 2) / 4 + 50, (y + x / 5) / 2 - drift / 2);
         let v = a * 3 + b * 4;
         let level = (v - 480) as f32 / 170.0 + (bayer(x, y) - 8) as f32 / 40.0;
         tones[(level.max(0.0) as usize).min(4)]
@@ -482,6 +439,10 @@ impl Scene {
             let wiggle = (clock as f32 / if half > 12 { 420.0 } else { 160.0 } + part(8) * 6.0).sin();
             let tint = [0x9FF3E4, 0xF7B8DC, 0xBFC2FF][n as usize % 3];
             let reach = half * 3 / 2 + 2;
+            let (fx, fy) = (x as i32 - cam.0, y as i32 - cam.1);
+            if fx < -reach || fy < -reach || fx > self.frame.w + reach || fy > self.frame.h + reach {
+                continue;
+            }
             for py in y as i32 - reach..=y as i32 + reach {
                 for px in x as i32 - reach..=x as i32 + reach {
                     // Position along the body from the nose back, and across it.
@@ -520,7 +481,7 @@ impl Scene {
                 let life = 2600 + r % 2400;
                 let (turn, age) = ((t + r) / life, (t + r) % life);
                 let r = hash(gx + turn * 57, gy, 111) as i32 & 0xFF_FFFF;
-                let group = tex(&self.clouds, gx * 7 + t / 900, gy * 5 - t / 1400);
+                let group = tex(&self.noise.clouds, gx * 7 + t / 900, gy * 5 - t / 1400);
                 if group < 122 + r % 30 {
                     continue;
                 }
@@ -1063,34 +1024,18 @@ impl Scene {
         }
     }
 
-    /// Mist: always a little on the cold side, everywhere in the morning.
-    fn draw_fog(&mut self, cam: (i32, i32), view: &View, hour: &Hour) {
-        let morning = around(view.minute, 6.2, 2.2) + view.rain * 0.22;
-        let drift = view.clock as i32 / 240;
-        for sy in 0..self.frame.h {
-            for sx in 0..self.frame.w {
-                let (x, y) = (sx + cam.0, sy + cam.1);
-                let i = (y * WORLD_W + x) as usize;
-                let cold = 255 - self.ground.warm[i] as i32;
-                let water = self.ground.depth[i] > 0;
-                if !water && self.ground.land[i] < OPAQUE {
-                    continue;
-                }
-                // By day it only lies on the cold side.
-                let amount = morning * if water { 1.5 } else { 0.7 } + (cold - 120).max(0) as f32 / 135.0 * 0.5;
-                if amount < 0.03 {
-                    continue;
-                }
-                let n = tex(&self.clouds, (x + drift + y / 2) / 2, y - x / 5) + (bayer(x, y) - 8) / 2;
-                let thick = ((n - 100).max(0) / 9 * 9) as f32;
-                let t = (thick * amount) as i32;
-                if t > 0 {
-                    let mut color = if cold > 128 { 0xD3E4FA } else { 0xFBE6EC };
-                    // Mist over a glow does not get its darkness later.
-                    if self.frame.get(sx, sy) < OPAQUE {
-                        color = lit_by(color, hour.at(255 - cold));
+    fn draw_fog(&mut self, cam: (i32, i32), hour: &Hour) {
+        let w = self.frame.w as usize;
+        for (sy, row) in self.frame.px.chunks_exact_mut(w).enumerate() {
+            let y = sy as i32 + cam.1;
+            let mut x = 0;
+            for part in self.backdrop.mist(y) {
+                for (p, &thick) in row[x..].iter_mut().zip(part) {
+                    if thick > 0 {
+                        let warm = self.ground.warm[(y * WORLD_W + cam.0) as usize + x] as i32;
+                        *p = misty(*p, thick as i32, warm, hour);
                     }
-                    self.frame.blend(sx, sy, color, t.min(150));
+                    x += 1;
                 }
             }
         }
@@ -1131,26 +1076,19 @@ impl Scene {
     }
 
     fn light_up(&mut self, cam: (i32, i32), view: &View, hour: &Hour, pups: &[PupView], toys: &[ToyView]) {
-        // Shadows of clouds in the daytime.
-        let cloudy = ((1.0 - hour.dark * 2.5) * 26.0).max(0.0) as i32;
-        let drift = view.clock as i32 / 150;
-        let steps: [[i32; 3]; 16] = std::array::from_fn(|n| hour.at(n as i32 * 17));
-        for sy in 0..self.frame.h {
-            for sx in 0..self.frame.w {
-                let (x, y) = (sx + cam.0, sy + cam.1);
-                // Slanted, or the edges of the noise show as upright lines.
-                let n = (tex(&self.clouds, (x * 2 + y + drift) / 11, (y * 3 - x + drift / 2) / 14)
-                    + tex(&self.clouds, (x - y * 2 + drift / 2) / 6 + 71, (y + x) / 5 + 23))
-                    / 2;
-                let under = cloudy > 0 && n + (bayer(x, y) - 8) / 3 > 136;
-                let less = if under { cloudy } else { 0 };
-                let warm = self.ground.warm[(y * WORLD_W + x) as usize] as i32;
-                let [r, g, b] = steps[((warm + bayer(x, y) - 8) / 16).clamp(0, 15) as usize];
-                self.glow[(sy * self.frame.w + sx) as usize] = [r - less, g - less, b - less / 2];
+        if !hour.has_lamps() {
+            return;
+        }
+        let tones = tones(hour);
+        let w = self.frame.w as usize;
+        for (sy, row) in self.glow.chunks_exact_mut(w).enumerate() {
+            let mut glow = row.iter_mut();
+            for part in self.backdrop.tone(sy as i32 + cam.1) {
+                part.iter().zip(&mut glow).for_each(|(&t, g)| *g = tones[t as usize & 31]);
             }
         }
 
-        if hour.dark > 0.05 {
+        {
             let flicker = (hash(view.clock as i32 / 110, 0, 101) % 9) as i32;
             let pulse = |l: &Light| 1.0 + (view.clock as f32 / 1100.0 + l.x as f32).sin() * 0.07;
             let mut lights: Vec<Light> = self
@@ -1177,10 +1115,6 @@ impl Scene {
             lights.iter().for_each(|l| self.shine(cam, l));
             self.draw_fireflies(cam, view, hour.dark);
         }
-
-        for (p, g) in self.frame.px.iter_mut().zip(&self.glow) {
-            *p = OPAQUE | if *p >= OPAQUE { lit_by(*p, *g) } else { *p };
-        }
     }
 
     /// Adds a round light in soft steps.
@@ -1188,17 +1122,23 @@ impl Scene {
         let (cx, cy) = (l.x - cam.0, l.y - cam.1);
         let (w, h) = (self.frame.w, self.frame.h);
         let tall = l.radius * 4 / 5;
+        let (left, right) = ((cx - l.radius).max(0), (cx + l.radius).min(w));
+        if left >= right {
+            return;
+        }
+        let halo = self.halos.entry(l.radius).or_insert_with(|| Halo::new(l.radius));
+        let steps: [Bgr; 16] = std::array::from_fn(|n| {
+            let [r, g, b] = l.color.map(|c| (c as f32 * (n as f32 / 7.0)) as i16);
+            [b, g, r, 0]
+        });
         for y in (cy - tall).max(0)..(cy + tall).min(h) {
-            for x in (cx - l.radius).max(0)..(cx + l.radius).min(w) {
-                let (dx, dy) = ((x - cx) as f32, (y - cy) as f32 * 1.25);
-                let near = 1.0 - (dx * dx + dy * dy).sqrt() / l.radius as f32;
-                if near <= 0.0 {
-                    continue;
-                }
-                let level = (near * near * 1.15 * 7.0 + bayer(x + cam.0, y + cam.1) as f32 / 16.0).floor() / 7.0;
-                let g = &mut self.glow[(y * w + x) as usize];
-                for c in 0..3 {
-                    g[c] += (l.color[c] as f32 * level) as i32;
+            let fade = &halo.level[((y - cy).abs() * halo.wide) as usize..][..halo.wide as usize];
+            let glow = &mut self.glow[(y * w + left) as usize..(y * w + right) as usize];
+            for (g, x) in glow.iter_mut().zip(left..) {
+                let level = fade[(x - cx).unsigned_abs() as usize];
+                if level > 0 {
+                    let add = steps[(level as usize + bayer(x + cam.0, y + cam.1) as usize) >> 4 & 15];
+                    *g = std::array::from_fn(|c| g[c] + add[c]);
                 }
             }
         }
@@ -1308,8 +1248,20 @@ impl Scene {
     }
 }
 
+/// A pixel with mist in front of it.
+fn misty(p: u32, thick: i32, warm: i32, hour: &Hour) -> u32 {
+    let color = if warm < 127 { 0xD3E4FA } else { 0xFBE6EC };
+    // Mist over a glow does not get its darkness later.
+    if p < OPAQUE { LIT | mix(p, lit_by(color, hour.at(warm)), thick) } else { OPAQUE | mix(p, color, thick) }
+}
+
+/// Room for the light of every pixel, and for one more after an odd number.
+fn lights(width: i32, height: i32) -> Vec<Bgr> {
+    vec![[0; 4]; (width * height) as usize + 1]
+}
+
 impl Hour {
-    fn of(view: &View) -> Self {
+    pub fn of(view: &View) -> Self {
         let sun = daylight(view.minute);
         let dull = [1.0 - view.rain * 0.2, 1.0 - view.rain * 0.17, 1.0 - view.rain * 0.08];
         let side = |tint: [f32; 3]| std::array::from_fn(|c| (sun[c] * dull[c] * tint[c]) as i32);
@@ -1321,14 +1273,24 @@ impl Hour {
         }
     }
 
+    /// Whether it is dark enough to see lamps and fires shine.
+    pub fn has_lamps(&self) -> bool {
+        self.dark > 0.05
+    }
+
+    /// How much light the shadow of a cloud takes away in the daytime.
+    pub fn cloud_shadow(&self) -> i32 {
+        ((1.0 - self.dark * 2.5) * 26.0).max(0.0) as i32
+    }
+
     /// The light where the ground is `warm`, from 0 to 255.
-    fn at(&self, warm: i32) -> [i32; 3] {
+    pub fn at(&self, warm: i32) -> [i32; 3] {
         std::array::from_fn(|c| self.cold[c] + (self.warm[c] - self.cold[c]) * warm / 255)
     }
 }
 
 /// The reflection of a moon that is not in the sky, in its real phase.
-struct Moon {
+pub struct Moon {
     /// Cosine of the phase: 1.0 new, -1.0 full.
     phase: f32,
     waxing: bool,
@@ -1338,7 +1300,7 @@ struct Moon {
 }
 
 impl Moon {
-    fn of(view: &View) -> Self {
+    pub fn of(view: &View) -> Self {
         const DAY: [u32; 4] = [0x7466C4, 0xC3A2F0, 0xF3CFFA, 0xFFE9FF];
         const NIGHT: [u32; 4] = [0x5A4E9A, 0xE6D2EC, 0xFFF3D8, 0xFFFFFF];
         let age = rules::moon_age(view.now_ms);
@@ -1353,7 +1315,7 @@ impl Moon {
     }
 
     /// Its colour and how strongly it shows at a point of the lake.
-    fn at(&self, x: i32, y: i32) -> Option<(u32, i32)> {
+    pub fn at(&self, x: i32, y: i32) -> Option<(u32, i32)> {
         let (dx, dy) = (x - MOON.0, y - MOON.1);
         let d2 = dx * dx + dy * dy;
         if d2 > (MOON.2 + 10).pow(2) {
