@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "pup",
+      "runtimeExecutable": "./target/release/pup-server",
+      "runtimeArgs": [],
+      "port": 8080
+    }
+  ]
+}

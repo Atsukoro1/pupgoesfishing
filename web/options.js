@@ -1,0 +1,145 @@
+// Options and help: loudness, the pup's voice, the keys and the recovery code.
+
+import { catalog, face, pup } from "./wasm.js";
+import { $, copy, el, fill, icon, saved } from "./dom.js";
+import { pump } from "./net.js";
+import { plan } from "./voice.js";
+import * as sound from "./sound.js";
+
+const dialog = $("#options");
+/** What to do and with which keys; words stand between them. */
+const KEYS = [
+  ["Walk", "W", "A", "S", "D", "or a click"],
+  ["Cast", "Space", "or a click"],
+  ["Reel in", "Space", "or a click"],
+  ["Pull the line in", "R"],
+  ["Sit or stand", "X"],
+  ["Chat", "Enter"],
+  ["Emotes", "1", "to", "8"],
+  ["Pup, book, toys", "C", "B", "T"],
+];
+const isKey = (word) => word.length === 1 || word === "Space" || word === "Enter";
+/** The pictures of the voices, in the order of `KINDS` in voice.rs. */
+const LOOKS = ["soft", "chirpy", "airy", "gruff", "kazoo", "squeaky"];
+
+const SAYINGS = [
+  "Hello! Is this seat free?",
+  "Ooh, something bites!",
+  "Nice evening, isn't it?",
+  "One more fish and then I work. Really.",
+  "Who wants to play chess?",
+];
+
+let voice = [0, 50, 50, 50];
+let timer = 0;
+let hush = null;
+let saying = 0;
+let said = 0;
+let me = 0;
+const mouth = el("div.porthole");
+
+export function setMe(id) {
+  me = id;
+}
+
+export function setVoice(next) {
+  // While the window is open, the sliders know better.
+  if (!dialog.open) voice = next;
+}
+
+function hear(text = SAYINGS[said++ % SAYINGS.length]) {
+  hush?.();
+  const spoken = plan(text, voice);
+  hush = sound.say(spoken, voice);
+  const mine = ++saying;
+  const since = performance.now();
+  // The pup in the window moves its mouth with every syllable.
+  const move = () => {
+    if (mine !== saying) return;
+    const at = (performance.now() - since) / 1000;
+    mouth.replaceChildren(face(me, spoken.notes.some((n) => at >= n.at && at < n.at + n.long * 0.6) ? 1 : 0));
+    if (at < spoken.long && dialog.open) setTimeout(move, 50);
+  };
+  move();
+}
+
+function save() {
+  clearTimeout(timer);
+  timer = 0;
+  pup.set_voice(...voice);
+  pump();
+}
+
+/** Everybody hears the change, but not every step of a slider. */
+function change(at, value) {
+  voice = voice.with(at, value);
+  clearTimeout(timer);
+  timer = setTimeout(save, 600);
+}
+
+function slider(label, value, oninput, onchange, picture) {
+  return el(picture ? "label.slider" : "label.slider.plainer", {}, picture && icon(picture), label, el("input", {
+    type: "range", min: 0, max: 100, value,
+    oninput: (e) => oninput(Number(e.target.value)), onchange,
+  }));
+}
+
+function voiceSection() {
+  const section = el("section");
+  const render = () => {
+    mouth.replaceChildren(face(me));
+    section.replaceChildren(
+      el("h3", {}, "Your voice"),
+      el("div.kinds", {}, catalog.voices.map((name, n) => el("button.slot", {
+        type: "button", "aria-pressed": voice[0] === n,
+        onclick: () => { change(0, n); render(); hear(); },
+      }, icon(LOOKS[n]), name))),
+      el("div.singer", {}, mouth,
+        el("div", {}, [["Pitch", 1], ["Speed", 2], ["Melody", 3]].map(([label, at]) =>
+          slider(label, voice[at], (value) => change(at, value), () => hear("Hello there!"))))),
+      el("div.row", {},
+        el("button.sun", { type: "button", onclick: () => hear() }, icon("talk"), "Hear it"),
+        el("button", {
+          type: "button",
+          onclick: () => {
+            const some = (low, high) => Math.round(low + Math.random() * (high - low));
+            change(0, some(0, catalog.voices.length - 1));
+            [[1, 10, 95], [2, 25, 85], [3, 15, 95]].forEach(([at, low, high]) => change(at, some(low, high)));
+            render();
+            hear();
+          },
+        }, icon("dice"), "Surprise me")),
+    );
+  };
+  render();
+  return section;
+}
+
+export function open({ onSound, askCode }) {
+  const loud = (label, name, picture, after) => slider(label, sound.volume(name) * 100, (value) => {
+    sound.setVolume(name, value / 100);
+    onSound();
+  }, after, picture);
+  const code = el("output.secret", {}, "Hidden");
+  fill(dialog, "Options", el("div.columns.scroll", {},
+    el("div", {},
+      el("section", {},
+        loud("Music", "music", "note"), loud("Nature", "nature", "tree"),
+        loud("Effects", "effects", "spark", () => sound.play("hit")), loud("Voices", "voices", "talk", () => hear("Hello there!"))),
+      voiceSection()),
+    el("div", {},
+      el("section", {}, el("h3", {}, "Keys"),
+        el("dl.keys", {}, KEYS.map(([what, ...how]) => [
+          el("dt", {}, what), el("dd", {}, how.map((word) => el(isKey(word) ? "kbd" : "span", {}, word)))]))),
+      el("section", {}, el("h3", {}, "Recovery code"),
+        el("p", {}, "Brings your pup to another browser. Whoever has it can play as you."),
+        el("div.row", {}, code,
+          el("button", { type: "button", onclick: () => { code.textContent = saved.get("code", "No code is saved here"); } }, "Show"),
+          el("button", { type: "button", onclick: () => copy(saved.get("code", "")) }, "Copy")),
+        el("div.row", {}, el("button", { type: "button", onclick: askCode }, "Use another code"))))));
+  dialog.showModal();
+}
+
+dialog.addEventListener("close", () => {
+  if (timer) save();
+});

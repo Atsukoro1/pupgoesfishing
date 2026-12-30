@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+# Small build output: no debug info, no incremental cache.
+[profile.dev]
+debug = 0
+incremental = false
+opt-level = 1
+
+[profile.release]
+debug = 0
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

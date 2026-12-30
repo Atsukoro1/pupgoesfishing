@@ -1,0 +1,11 @@
+[package]
+name = "pup-client"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+# cdylib is the WebAssembly module, rlib lets the preview tool use the art.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pup-shared = { path = "../shared" }
