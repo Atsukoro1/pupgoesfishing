@@ -185,7 +185,9 @@ impl Mood {
         &mut self, frame: &mut Canvas, cam: (i32, i32), view: &View, hour: &Hour, ground: &Ground, under: &Backdrop,
         lights: &[Bgr],
     ) {
-        let now = (view.minute, view.rain);
+        // While rain comes and goes, the tables follow it in steps: they are
+        // too dear to be made for every picture.
+        let now = (view.minute, (view.rain * 16.0).round() / 16.0);
         let kept = self.tables.take().filter(|_| self.made_for == now);
         let another_hour = kept.is_none();
         let tables = kept.unwrap_or_else(|| Tables::new(view, hour));
@@ -358,22 +360,22 @@ mod tests {
     use super::*;
     use crate::scene::Scene;
 
-    fn view(centre: (i32, i32), minute: f32) -> View {
-        View { centre, clock: 41_300, now_ms: 1_795_400_300_000, minute, rain: 0.0, me: None, mark: None }
+    fn view(corner: (i32, i32), minute: f32) -> View {
+        View { corner, clock: 41_300, now_ms: 1_795_400_300_000, minute, rain: 0.0, me: None, mark: None, deeds: Vec::new() }
     }
 
     #[test]
     fn it_lies_still_when_the_camera_moves() {
         let (w, h) = (241, 163);
         for minute in [420.0, 1320.0] {
-            let picture = |centre| {
+            let picture = |corner| {
                 let mut scene = Scene::new(w, h);
-                scene.render(&view(centre, minute), &[], &[]);
-                (scene.camera(centre), scene.frame.px)
+                scene.render(&view(corner, minute), &[], &[]);
+                (corner, scene.frame.px)
             };
-            let (from, before) = picture((700, 860));
+            let (from, before) = picture((580, 780));
             for step in [(1, 0), (0, 1), (3, 2)] {
-                let (cam, after) = picture((700 + step.0, 860 + step.1));
+                let (cam, after) = picture((580 + step.0, 780 + step.1));
                 let (dx, dy) = (cam.0 - from.0, cam.1 - from.1);
                 assert_eq!((dx, dy), step);
                 // Not at the edges, which are darker and see other lamps. The
@@ -391,7 +393,7 @@ mod tests {
         for (w, h) in [(1, 1), (7, 5), (64, 33), (147, 317)] {
             for minute in [700.0, 1380.0] {
                 let mut scene = Scene::new(w, h);
-                scene.render(&view((700, 900), minute), &[], &[]);
+                scene.render(&view((580, 780), minute), &[], &[]);
                 assert!(scene.frame.px.iter().all(|p| p >> 24 == 255));
             }
         }

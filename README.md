@@ -3,6 +3,10 @@
 A pixel art fishing game for the browser. Everybody shares one floating lake,
 and pups keep fishing on their own while their people work.
 
+- A thousand kinds of fish in ten chapters. Each chapter is at home in one part
+  of the lake, and many fish only bite at some hours or in the rain.
+- Click a pup to offer a high five, a kiss, a hug, a boop, a head pat or a
+  dance. It happens when the other one agrees, also while both are fishing.
 - Coins from fish buy clothes and toys. Only the pup itself and the first rod
   are free.
 - Toys can be put down anywhere: chess, four in a row, a boombox, a ball, dice.
@@ -45,20 +49,27 @@ the container.
 - `crates/client`: the game itself, compiled to WebAssembly. All art is drawn by
   this code: `art_props.rs`, `ground.rs`, `scene.rs`, and the pups and fish.
   `backdrop.rs` keeps ground, water and mist between frames, and `mood.rs` lays
-  the atmosphere of a place over the picture
+  the atmosphere of a place over the picture. `art_fish.rs`, `fish_shapes.rs`
+  and `fish_extras.rs` build every fish from its row in the table, and `deeds.rs`
+  moves two pups who do something together
 - `web`: the page and its windows
   - `skin.js` paints every frame, button and slot of the interface and hands them
     to `style.css` as images; `feel.js` adds sounds, tooltips and pointers
   - `creator.js`, `book.js`, `toys.js`, `options.js` are one window each, and
     `pieces.js` draws the chess pieces and discs
-  - `sound.js` writes the music as it plays, `tapes.js` the songs of the boombox,
-    and `voice.js` turns messages into voices
+  - `together.js` asks and answers when two pups want to do something, and
+    `dom.js` holds what all windows share
+  - `sound.js` writes the music as it plays, and plays the song of the cold side
+    from `music/`. `tapes.js` has the songs of the boombox, and `voice.js` turns
+    messages into voices
 
 ## Work on it
 
 - `cargo test` runs all tests.
 - `cargo run --release -p pup-client --example preview` draws the art into
-  `previews/`. Add `-- fish`, `pups`, `props`, `scenes`, `map` or `toys`
-  for one part.
+  `previews/`. Add `-- fish`, `shapes`, `pups`, `props`, `scenes`, `map`,
+  `toys` or `deeds` for one part.
+- A new fish needs one row in `crates/shared/src/fish/` and no drawing. The tests
+  there check names, looks, and that something bites everywhere at any time.
 - A new prop needs a line in `Prop` and in `PLACES` (`crates/shared/src/map.rs`)
   and a drawing in `art_props.rs`.

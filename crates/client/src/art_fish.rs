@@ -2,12 +2,16 @@
 //! species therefore needs a table row and no drawing.
 
 use crate::canvas::{Canvas, mix, shade};
+use crate::fish_extras::Fitting;
+use crate::fish_shapes::{Model, Part, Spots, model};
 use pup_shared::fish::{Pattern, Shape, Species};
 use pup_shared::map::{hash, noise};
 
 pub const W: i32 = 50;
 pub const H: i32 = 30;
 const CY: f32 = 15.0;
+const PUPIL: u32 = 0x1B1826;
+const WHITE: u32 = 0xFDFBF0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tail {
@@ -28,6 +32,7 @@ struct Form {
     fin: (f32, f32, f32),
 }
 
+/// The profile of an ordinary fish.
 fn form(shape: Shape) -> Form {
     let f = |len, top, bottom, tail, fin| Form { len, top, bottom, tail, fin };
     match shape {
@@ -101,6 +106,7 @@ fn form(shape: Shape) -> Form {
             Tail::Flowing,
             (0.30, 0.86, 4.6),
         ),
+        _ => unreachable!("{shape:?} has a model"),
     }
 }
 
@@ -108,6 +114,17 @@ fn at(points: &[f32; 9], along: f32) -> f32 {
     let p = along.clamp(0.0, 1.0) * 8.0;
     let i = (p as usize).min(7);
     points[i] + (points[i + 1] - points[i]) * (p - i as f32)
+}
+
+/// Fins between two colours. Opposite colours, such as blue and yellow, would
+/// make them grey; then they stay close to the accent.
+fn between(body: u32, accent: u32, amount: i32) -> u32 {
+    let strength = |c: u32| {
+        let parts = [c >> 16 & 255, c >> 8 & 255, c & 255];
+        parts.iter().max().unwrap() - parts.iter().min().unwrap()
+    };
+    let color = mix(body, accent, amount);
+    if strength(color) * 10 < strength(body).min(strength(accent)) * 6 { mix(accent, body, 26) } else { color }
 }
 
 /// Fin colour with darker rays.
@@ -118,13 +135,91 @@ fn fin_color(base: u32, x: i32, y: i32) -> u32 {
 /// Draws a species facing left on a `W` by `H` canvas.
 pub fn draw(s: &Species, id: u16) -> Canvas {
     let mut c = Canvas::new(W, H);
-    let f = form(s.shape);
     let [body, belly, accent] = s.colors;
     let fin = match s.pattern {
-        Pattern::Plain | Pattern::Scales => mix(body, accent, 190),
-        Pattern::Patches => mix(body, belly, 110),
-        _ => mix(body, accent, 120),
+        Pattern::Plain | Pattern::Scales | Pattern::Masked => between(body, accent, 190),
+        Pattern::Patches | Pattern::Scribble | Pattern::Marble => mix(body, belly, 110),
+        Pattern::Drip | Pattern::Opal => shade(body, 86),
+        Pattern::Halves => accent,
+        _ => between(body, accent, 120),
     };
+    let spots = match model(s.shape) {
+        Some(m) => {
+            paint(&mut c, s, id, &m, fin);
+            m.spots
+        }
+        None => draw_fish(&mut c, s, id, fin),
+    };
+    let fitting = Fitting { spots: &spots, body, accent };
+    if let Some(extra) = s.extra {
+        fitting.wear(&mut c, extra);
+    }
+    c.outline();
+    if s.pattern == Pattern::Glow {
+        add_halo(&mut c, accent);
+    }
+    if let Some(extra) = s.extra {
+        fitting.finish(&mut c, extra);
+    }
+    c
+}
+
+/// From 0 to 255, as bright as an eye sees it.
+fn brightness(c: u32) -> u32 {
+    ((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)) / 10
+}
+
+/// Paints the parts of a model.
+fn paint(c: &mut Canvas, s: &Species, id: u16, m: &Model, fin: u32) {
+    let [body, belly, accent] = s.colors;
+    let skin_like = |p: Part| matches!(p, Part::Body | Part::Line | Part::White | Part::Ink | Part::Mark | Part::Face);
+    let cells = || (0..H).flat_map(|y| (0..W).map(move |x| (x, y)));
+    // How far the body reaches from its nose to its tail.
+    let along_of = |x: i32, y: i32| if m.upright { y } else { x };
+    let (from, to) = cells()
+        .filter(|&(x, y)| m.at(x, y) == Part::Body)
+        .fold((99, 0), |(a, b), (x, y)| (a.min(along_of(x, y)), b.max(along_of(x, y))));
+    // The side that light falls on, and the way across the body from there.
+    let (dx, dy) = if m.upright { (-1, 0) } else { (0, 1) };
+    let across = |x: i32, y: i32, same: &dyn Fn(Part) -> bool| {
+        let reach = |sign: i32| (1..).take_while(|n| same(m.at(x + dx * n * sign, y + dy * n * sign))).count() as f32;
+        let (above, below) = (reach(-1), reach(1));
+        let half = ((above + below) / 2.0).max(1.0);
+        (above - half) / half
+    };
+    for (x, y) in cells() {
+        let part = m.at(x, y);
+        let color = match part {
+            Part::Empty => continue,
+            Part::Body | Part::Line | Part::Face => {
+                let along = (along_of(x, y) - from) as f32 / (to - from).max(1) as f32;
+                let v = across(x, y, &skin_like);
+                let (i, j) = if m.upright { (y - from, x) } else { (x - from, y) };
+                let calm = m.calm.is_some_and(|(cx, cy, w, h)| (cx..cx + w).contains(&x) && (cy..cy + h).contains(&y));
+                let color = skin(s.pattern, id, (i, j), along, v, s.colors, calm || along < m.head, m.flat);
+                match part {
+                    Part::Line => shade(color, 58),
+                    Part::Face if brightness(color) < 105 => WHITE,
+                    Part::Face => PUPIL,
+                    _ => color,
+                }
+            }
+            Part::Flesh | Part::Mark => {
+                let base = if part == Part::Mark { accent } else { mix(belly, body, 40) };
+                let v = across(x, y, &|p| p == part);
+                if v > 0.6 { shade(base, 82) } else if v < -0.55 { shade(base, 116) } else { base }
+            }
+            Part::Fin => fin_color(fin, x, y),
+            Part::White => WHITE,
+            Part::Ink => PUPIL,
+        };
+        c.set(x, y, color);
+    }
+}
+
+/// Draws a fish from its profile and returns where it can wear something.
+fn draw_fish(c: &mut Canvas, s: &Species, id: u16, fin: u32) -> Spots {
+    let f = form(s.shape);
     let tail_room = match f.tail {
         Tail::Flowing => 14,
         Tail::Taper => 1,
@@ -135,8 +230,8 @@ pub fn draw(s: &Species, id: u16) -> Canvas {
         if s.shape == Shape::Eel { (along * 8.0 + 0.6).sin() * 3.2 * along.min(0.4) * 2.5 } else { 0.0 }
     };
 
-    draw_tail(&mut c, &f, x0 + f.len, CY + bend(1.0), fin);
-    draw_fins(&mut c, s, &f, x0, fin, bend);
+    draw_tail(c, &f, x0 + f.len, CY + bend(1.0), fin);
+    draw_fins(c, s, &f, x0, fin, bend);
     for i in 0..f.len {
         let along = i as f32 / (f.len - 1) as f32;
         let (up, down) = (at(&f.top, along), at(&f.bottom, along));
@@ -145,21 +240,40 @@ pub fn draw(s: &Species, id: u16) -> Canvas {
             // -1 on the back, 0 in the middle, 1 on the belly.
             let v = (y as f32 - mid) / if (y as f32) < mid { up.max(1.0) } else { down.max(1.0) };
             let x = x0 + i;
-            c.set(x, y, skin(s, id, i, y, along, v, [body, belly, accent]));
+            let flat = s.shape == Shape::Flat;
+            c.set(x, y, skin(s.pattern, id, (i, y), along, v, s.colors, along < 0.24 && !(flat && s.pattern == Pattern::Spots), flat));
         }
     }
-    draw_face(&mut c, s, &f, x0, bend);
-    c.outline();
-    if s.pattern == Pattern::Glow {
-        add_halo(&mut c, accent);
-    }
-    c
+    draw_face(c, s, &f, x0, bend);
+    let place = |along: f32| x0 + (f.len as f32 * along) as i32;
+    let eye = place(0.13).max(x0 + 2);
+    let eye_y = (CY + bend(0.13) - at(&f.top, 0.13) * 0.28).round() as i32;
+    Spots { eye: (eye + 1, eye_y), mouth: (x0, CY as i32 + 1), hat: place(0.17).max(x0 + 3), neck: place(0.27), back: place(0.50), apart: 6 }
 }
 
-fn skin(s: &Species, id: u16, i: i32, y: i32, along: f32, v: f32, colors: [u32; 3]) -> u32 {
-    let [body, belly, accent] = colors;
+/// Colour of the skin at a point: `i` counts from the nose, `along` goes from
+/// 0 to 1 the same way, and `v` from -1 on the back to 1 on the belly.
+#[allow(clippy::too_many_arguments)]
+fn skin(
+    pattern: Pattern, id: u16, (i, y): (i32, i32), along: f32, v: f32, colors: [u32; 3], head: bool, flat: bool,
+) -> u32 {
+    let [mut body, mut belly, accent] = colors;
     let checker = (i + y) & 1 == 0;
-    let flat = s.shape == Shape::Flat;
+    let seed = 100 + id as u32;
+    // Patterns that put another colour under the light.
+    let covered = match pattern {
+        Pattern::Halves => along + if (y / 2) % 2 == 0 { 0.02 } else { -0.02 } > 0.52,
+        Pattern::Masked => along < 0.30 + noise(y, 0, 3, seed) * 0.06,
+        Pattern::Drip => {
+            let depth = [0.0, 0.10, 0.55, 0.62, 0.15, 0.0, 0.30, 0.34, 0.05, 0.80, 0.86, 0.10][(i + seed as i32).rem_euclid(12) as usize];
+            v < -0.42 + depth
+        }
+        _ => false,
+    };
+    if covered {
+        body = accent;
+        belly = shade(accent, 118);
+    }
     // Light from above: dark back edge, bright shoulder, pale belly.
     let belly_line = if flat { 2.0 } else { 0.30 };
     let mut color = if v > belly_line + 0.16 || (v > belly_line && checker) {
@@ -171,14 +285,12 @@ fn skin(s: &Species, id: u16, i: i32, y: i32, along: f32, v: f32, colors: [u32; 
     } else {
         body
     };
-    let head = along < 0.24;
-    let seed = 100 + id as u32;
-    match s.pattern {
+    match pattern {
         Pattern::Plain => {}
         Pattern::Spots => {
             let (cx, cy) = (i.div_euclid(3), (y + i.div_euclid(3)).div_euclid(3));
             let inside = i.rem_euclid(3) < 2 && (y + cx).rem_euclid(3) < 2;
-            if inside && v < 0.4 && !(head && !flat) && hash(cx, cy, seed) % 100 < 52 {
+            if inside && v < 0.4 && !head && hash(cx, cy, seed) % 100 < 52 {
                 color = accent;
             }
         }
@@ -215,6 +327,77 @@ fn skin(s: &Species, id: u16, i: i32, y: i32, along: f32, v: f32, colors: [u32; 
                 color = accent;
             } else if !head && hash(i, y, seed) % 100 < 7 {
                 color = mix(color, accent, 200);
+            }
+        }
+        Pattern::Checks => {
+            if !head && v < 0.62 && (i.div_euclid(3) + y.div_euclid(3)) & 1 == 0 {
+                color = if v < -0.74 { shade(accent, 80) } else { accent };
+            }
+        }
+        Pattern::Rings => {
+            let row = y.div_euclid(6);
+            let (cx, cy) = ((i + row * 4).rem_euclid(8) as f32 - 3.0, y.rem_euclid(6) as f32 - 2.5);
+            let d = cx * cx + cy * cy;
+            if !head && v < 0.75 && (2.0..7.6).contains(&d) {
+                color = accent;
+            }
+        }
+        Pattern::Zigzag => {
+            let wave = ((i.rem_euclid(6)) - 3).abs();
+            if !head && v < 0.7 && (y + wave).rem_euclid(6) < 2 {
+                color = accent;
+            }
+        }
+        Pattern::Starry => {
+            let row = y.div_euclid(5);
+            let (cx, cy) = ((i + row * 3).rem_euclid(7) - 3, y.rem_euclid(5) - 2);
+            match cx.abs() + cy.abs() {
+                0 if !head => color = shade(accent, 135),
+                1 if !head => color = accent,
+                _ => {}
+            }
+        }
+        Pattern::Halves | Pattern::Masked | Pattern::Drip => {}
+        Pattern::Knit => {
+            let stitch = y + [0, 1, 1, 0][i.rem_euclid(4) as usize];
+            if !head {
+                if stitch.div_euclid(3).rem_euclid(3) == 1 {
+                    color = if v > 0.8 { shade(accent, 80) } else { accent };
+                }
+                if stitch.rem_euclid(3) == 0 {
+                    color = shade(color, 80);
+                }
+            }
+        }
+        Pattern::Marble => {
+            let swirl = noise(i, y * 2, 11, seed) * 5.0 + y as f32 * 0.09;
+            if !head && swirl.fract() < 0.30 {
+                color = if v < -0.74 { shade(accent, 84) } else { accent };
+            }
+        }
+        Pattern::Scribble => {
+            if !head && v < 0.7 && y.rem_euclid(3) == 1 && (i + y * 5 + seed as i32).rem_euclid(9) > 1 && hash(i.div_euclid(3), y, seed) % 100 < 86 {
+                color = accent;
+            }
+        }
+        Pattern::Opal => {
+            const SHEEN: [u32; 4] = [0xFFB8DC, 0xFFEBB0, 0xB4F5DA, 0xB6CDFF];
+            let band = (i * 2 + y * 3).div_euclid(5);
+            let soft = checker && (i * 2 + y * 3).rem_euclid(5) == 4;
+            color = mix(color, SHEEN[(band + soft as i32).rem_euclid(4) as usize], if head { 60 } else { 150 });
+        }
+        Pattern::Hearts => {
+            let row = y.div_euclid(5);
+            let (cx, cy) = ((i + row * 4).rem_euclid(8), y.rem_euclid(5));
+            let heart = match cy {
+                0 => matches!(cx, 0 | 1 | 3 | 4),
+                1 => cx < 5,
+                2 => (1..4).contains(&cx),
+                3 => cx == 2,
+                _ => false,
+            };
+            if !head && heart && v < 0.75 {
+                color = accent;
             }
         }
     }
@@ -314,8 +497,6 @@ fn draw_fins(
 }
 
 fn draw_face(c: &mut Canvas, s: &Species, f: &Form, x0: i32, bend: impl Fn(f32) -> f32) {
-    const PUPIL: u32 = 0x1B1826;
-    const WHITE: u32 = 0xFDFBF0;
     let [body, _, accent] = s.colors;
     let small = s.shape == Shape::Tiny || s.shape == Shape::Eel;
     let ex = x0 + (f.len as f32 * 0.13).round().max(2.0) as i32;
@@ -367,6 +548,8 @@ fn draw_face(c: &mut Canvas, s: &Species, f: &Form, x0: i32, bend: impl Fn(f32) 
 
 /// A soft, half transparent light around the fish.
 fn add_halo(c: &mut Canvas, color: u32) {
+    // Nearly white: a deep yellow over the water would look like algae.
+    let color = mix(color, 0xFFF6E0, 120);
     let before = c.clone();
     for y in 0..c.h {
         for x in 0..c.w {
@@ -378,7 +561,7 @@ fn add_halo(c: &mut Canvas, color: u32) {
                     (-r..=r).any(|dx| dx * dx + dy * dy <= r * r && before.solid(x + dx, y + dy))
                 })
             };
-            let alpha = if near(1) { 0x70 } else if near(3) && (x + y) & 1 == 0 { 0x48 } else { 0 };
+            let alpha = if near(1) { 0x90 } else if near(3) && (x + y) & 1 == 0 { 0x58 } else { 0 };
             if alpha > 0 {
                 c.px[(y * c.w + x) as usize] = alpha << 24 | color;
             }

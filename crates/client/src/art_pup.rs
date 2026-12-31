@@ -26,6 +26,53 @@ pub enum Frame {
     /// With the mouth open.
     Talk,
     SitTalk,
+    /// Doing something with another pup.
+    Act(Act),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Act {
+    pub arm: Arm,
+    /// How far the head is put forward.
+    pub lean: i8,
+    pub eyes_shut: bool,
+    pub blush: bool,
+    pub sits: bool,
+}
+
+/// What the paws do. Except for the last two they reach out to the side the
+/// pup looks at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Arm {
+    #[default]
+    Rest,
+    /// Drawn back for a high five, and up against the other paw.
+    Ready,
+    High,
+    /// To the nose of the other pup.
+    Nose,
+    /// Around the other pup.
+    Around,
+    /// Over the head of the other pup, up and down.
+    Over(bool),
+    /// Paws in the air: both, or the left or right one.
+    Cheer,
+    Wave(bool),
+}
+
+impl Frame {
+    fn sits(self) -> bool {
+        matches!(self, Frame::Sit | Frame::SitBlink | Frame::SitTalk | Frame::Act(Act { sits: true, .. }))
+    }
+}
+
+/// How far a reaching paw is in front of the feet.
+pub const REACH: i32 = 13;
+
+/// How far the tip of the nose is in front of the feet.
+pub fn nose(look: &Look) -> i32 {
+    let (x, _, rows) = muzzle_art(&Pup { look, side: Side::Profile, mirrored: false });
+    x + rows.iter().map(|r| r.len() as i32).max().unwrap_or(0) - 7
 }
 
 /// The three drawings; facing left is the mirror image of facing right.
@@ -169,11 +216,11 @@ pub fn draw(look: &Look, dir: Dir, frame: Frame, wag: bool) -> Canvas {
 
 fn assemble(p: &Pup, frame: Frame, wag: bool) -> Canvas {
     let mut c = Canvas::new(W, H);
-    let sitting = matches!(frame, Frame::Sit | Frame::SitBlink | Frame::SitTalk);
+    let act = if let Frame::Act(act) = frame { act } else { Act::default() };
     let bob = matches!(frame, Frame::Walk(1 | 3)) as i32;
     let small = p.style(part::BUILD) == "Small";
-    let body_y = FEET.1 - 10 - bob + if sitting { 2 } else { 0 } + if small { 2 } else { 0 };
-    let (head_x, head_y) = (FEET.0 - 7, body_y - 10);
+    let body_y = FEET.1 - 10 - bob + if frame.sits() { 2 } else { 0 } + if small { 2 } else { 0 };
+    let (head_x, head_y) = (FEET.0 - 7 + act.lean as i32, body_y - 10);
     let clothes = p.look.item(Slot::Body).style;
 
     if p.side != Side::Back {
@@ -183,7 +230,7 @@ fn assemble(p: &Pup, frame: Frame, wag: bool) -> Canvas {
         }
     }
     draw_feet(&mut c, p, frame);
-    draw_body(&mut c, p, body_y, small);
+    draw_body(&mut c, p, body_y, small, act.arm);
     if p.side == Side::Back {
         if clothes == Style::Cape {
             draw_cape(&mut c, p, body_y);
@@ -199,7 +246,8 @@ fn assemble(p: &Pup, frame: Frame, wag: bool) -> Canvas {
             c.set(x, head_y + 11, shade(below, 72));
         }
     }
-    draw_head(&mut c, p, head_x, head_y, matches!(frame, Frame::Blink | Frame::SitBlink));
+    let shut = act.eyes_shut || matches!(frame, Frame::Blink | Frame::SitBlink);
+    draw_head(&mut c, p, head_x, head_y, shut, act.blush);
     if p.side != Side::Back && matches!(frame, Frame::Talk | Frame::SitTalk) {
         open_mouth(&mut c, p, head_x, head_y);
     }
@@ -209,7 +257,51 @@ fn assemble(p: &Pup, frame: Frame, wag: bool) -> Canvas {
     draw_facewear(&mut c, p, head_x, head_y);
     draw_hat(&mut c, p, head_x, head_y);
     c.outline();
+    if act.arm != Arm::Rest {
+        // With an outline of its own, so that it stands out from the face.
+        let mut arms = Canvas::new(W, H);
+        draw_arms(&mut arms, p, body_y, act.arm);
+        arms.outline();
+        c.draw(&arms, 0, 0, false);
+    }
     c
+}
+
+/// Paws that are held out or up, from the shoulder on.
+fn draw_arms(c: &mut Canvas, p: &Pup, body_y: i32, arm: Arm) {
+    let sleeve = |row: i32| {
+        let fur = if p.style(part::PAWS) == "Long socks" { p.paw(Paw::Limb) } else { p.color(tint::FUR) };
+        cloth(p, 'A', if p.side == Side::Profile { 4 } else { 1 }, row).unwrap_or(fur)
+    };
+    let mut limb = |from: (i32, i32), to: (i32, i32)| {
+        let steps = (to.0 - from.0).abs().max((to.1 - from.1).abs()).max(1);
+        for n in 0..=steps {
+            let (x, y) = (from.0 + (to.0 - from.0) * n / steps, from.1 + (to.1 - from.1) * n / steps);
+            c.rect(x, y, 2, 2, sleeve(1 + n * 3 / steps));
+        }
+        // The paw with its toes.
+        c.rect(to.0, to.1 - 1, 3, 3, p.paw(Paw::Foot));
+        c.rect(to.0, to.1 - 1, 3, 1, p.paw(Paw::Toes));
+    };
+    let (x, y) = (FEET.0, body_y);
+    if p.side == Side::Profile {
+        match arm {
+            Arm::Rest => {}
+            Arm::Ready => limb((x, y + 2), (x + 7, y - 5)),
+            Arm::High => limb((x, y + 2), (x + REACH - 3, y - 6)),
+            Arm::Nose => limb((x, y + 2), (x + REACH - 3, y - 2)),
+            Arm::Around => limb((x, y + 2), (x + REACH - 2, y + 2)),
+            Arm::Over(up) => limb((x, y + 1), (x + REACH - 2, y - if up { 13 } else { 11 })),
+            Arm::Cheer | Arm::Wave(_) => limb((x, y + 2), (x + 8, y - 8)),
+        }
+        return;
+    }
+    if arm == Arm::Cheer || arm == Arm::Wave(false) {
+        limb((x - 6, y + 1), (x - 11, y - 5));
+    }
+    if arm == Arm::Cheer || arm == Arm::Wave(true) {
+        limb((x + 4, y + 1), (x + 8, y - 5));
+    }
 }
 
 const HEAD_FRONT: [&str; 11] = [
@@ -272,7 +364,7 @@ fn open_mouth(c: &mut Canvas, p: &Pup, x: i32, y: i32) {
     }
 }
 
-fn draw_head(c: &mut Canvas, p: &Pup, x: i32, y: i32, blink: bool) {
+fn draw_head(c: &mut Canvas, p: &Pup, x: i32, y: i32, blink: bool, blush: bool) {
     let profile = p.side == Side::Profile;
     let rows = if profile { &HEAD_PROFILE } else { &HEAD_FRONT };
     c.stamp(x, y, rows, false, |_, dx, dy| Some(p.head_fur(dx, dy)));
@@ -344,10 +436,15 @@ fn draw_head(c: &mut Canvas, p: &Pup, x: i32, y: i32, blink: bool) {
         ("Freckles", true) => &[(5, 7), (7, 7), (6, 8)],
         _ => &[],
     };
+    let (spots, color) = match profile {
+        _ if !blush => (spots, p.color(tint::CHEEKS)),
+        true => (&[(6, 7), (7, 7), (6, 8), (7, 8)][..], 0xF58AA0),
+        false => (&[(1, 7), (2, 7), (1, 8), (2, 8)][..], 0xF58AA0),
+    };
     for &(dx, dy) in spots {
-        c.set(x + dx, y + dy, p.color(tint::CHEEKS));
+        c.set(x + dx, y + dy, color);
         if !profile {
-            c.set(x + 13 - dx, y + dy, p.color(tint::CHEEKS));
+            c.set(x + 13 - dx, y + dy, color);
         }
     }
 }
@@ -386,7 +483,7 @@ const BODY_PROFILE: [&str; 8] = [
     "..MMMMMMM...",
 ];
 
-fn draw_body(c: &mut Canvas, p: &Pup, y: i32, small: bool) {
+fn draw_body(c: &mut Canvas, p: &Pup, y: i32, small: bool, arm: Arm) {
     let rows = match p.side {
         Side::Front => &BODY_FRONT,
         Side::Back => &BODY_BACK,
@@ -402,6 +499,13 @@ fn draw_body(c: &mut Canvas, p: &Pup, y: i32, small: bool) {
         }
         body.stamp(x, line, &[row], false, |l, dx, _| {
             let dy = dy as i32;
+            // An arm that is held out is drawn later.
+            let l = match (l, p.side) {
+                ('A' | 'H', _) if arm == Arm::Rest => l,
+                ('A' | 'H', Side::Profile) => 'S',
+                ('A' | 'H', _) if arm == Arm::Cheer || arm == Arm::Wave(dx > 5) => return None,
+                _ => l,
+            };
             Some(cloth(p, l, dx, dy).unwrap_or_else(|| match l {
                 'H' => p.paw(Paw::Foot),
                 'A' if dy > 2 && p.style(part::PAWS) == "Long socks" => p.paw(Paw::Limb),
@@ -513,12 +617,12 @@ fn draw_feet(c: &mut Canvas, p: &Pup, frame: Frame) {
     };
     let profile = p.side == Side::Profile;
     match frame {
-        Frame::Sit | Frame::SitBlink if p.side == Side::Back => {}
-        Frame::Sit | Frame::SitBlink if profile => {
+        _ if frame.sits() && p.side == Side::Back => {}
+        _ if frame.sits() && profile => {
             stand(x + 2, y);
             c.rect(x - 5, y - 1, 6, 2, leg);
         }
-        Frame::Sit | Frame::SitBlink => {
+        _ if frame.sits() => {
             for fx in [x - 6, x + 3] {
                 c.rect(fx, y - 2, 4, 3, foot);
                 c.rect(fx, y - 2, 4, 1, toes);

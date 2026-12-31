@@ -9,9 +9,10 @@ use pup_client::dice;
 use pup_client::scene::{LineView, PupView, Scene, ToyView, View};
 use pup_shared::fish;
 use pup_shared::proto::Dir;
-use pup_shared::map::{CAST_RANGE, Map};
+use pup_shared::map::CAST_RANGE;
 use pup_shared::look::{Look, PARTS, SLOTS, Slot, items, presets};
 use pup_shared::rng::Rng;
+use pup_shared::together::DEEDS;
 use pup_shared::toys::{self, State, TOYS};
 use std::path::Path;
 
@@ -85,16 +86,20 @@ fn filled(w: i32, h: i32, color: u32) -> Canvas {
 }
 
 fn fish_sheet() {
-    let (cols, cell_w, cell_h) = (10, art_fish::W + 2, art_fish::H + 2);
-    let mut sheet = filled(cols * cell_w, 10 * cell_h, 0x2B6377);
-    for (i, s) in fish::species_of(0).iter().enumerate() {
-        let (cx, cy) = (i as i32 % cols * cell_w, i as i32 / cols * cell_h);
-        if (cx / cell_w + cy / cell_h) % 2 == 1 {
-            sheet.rect(cx, cy, cell_w, cell_h, mix(0x2B6377, 0x1D4A60, 110));
+    // One picture for every chapter of the book.
+    for (chapter, fish) in fish::species_of(0).chunks(fish::CHAPTER).enumerate() {
+        let (cols, cell_w, cell_h) = (10, art_fish::W + 2, art_fish::H + 2);
+        let mut sheet = filled(cols * cell_w, 10 * cell_h, 0x2B6377);
+        for (i, s) in fish.iter().enumerate() {
+            let (cx, cy) = (i as i32 % cols * cell_w, i as i32 / cols * cell_h);
+            if (cx / cell_w + cy / cell_h) % 2 == 1 {
+                sheet.rect(cx, cy, cell_w, cell_h, mix(0x2B6377, 0x1D4A60, 110));
+            }
+            let id = (chapter * fish::CHAPTER + i) as u16;
+            draw_soft(&mut sheet, &art_fish::draw(s, id), cx + 1, cy + 1);
         }
-        draw_soft(&mut sheet, &art_fish::draw(s, i as u16), cx + 1, cy + 1);
+        save(&sheet, 3, &format!("fish{}.png", chapter + 1));
     }
-    save(&sheet, 3, "fish.png");
 }
 
 /// Puts pups on a chequered lawn, `cols` in a row.
@@ -250,11 +255,15 @@ fn shot_with(
         .map(|(c, art)| PupView {
             x: c.0,
             y: c.1,
+            front: c.1,
+            lift: 0,
+            asks: None,
             art,
             sitting: c.4,
             emote: None,
             prize: None,
             exhaling: false,
+            between: None,
             line: c.5.map(|(dx, dy)| {
                 assert!(dx * dx + dy * dy <= CAST_RANGE * CAST_RANGE);
                 let colors = dressed(c.2).dye(Slot::Rod);
@@ -267,7 +276,8 @@ fn shot_with(
     let me = cast.first().map(|c| (c.0, c.1));
     let whale = Scene::whale_at(now_ms).map(|w| (w.0, w.1 + 50));
     let centre = whale.unwrap_or(centre);
-    let view = View { centre, clock: 41_300, now_ms, minute: hour * 60.0, rain, me, mark: None };
+    let corner = scene.corner((centre.0 as f32, centre.1 as f32));
+    let view = View { corner: (corner.0 as i32, corner.1 as i32), clock: 41_300, now_ms, minute: hour * 60.0, rain, me, mark: None, deeds: Vec::new() };
     scene.render(&view, &pups, toys);
     save(&scene.frame, 3, name);
 }
@@ -373,17 +383,37 @@ fn scenes() {
     shot(&mut scene, "gate_day.png", (48 * 16, 58 * 16), 12.0, 0.0, &visitor(48 * 16, 61 * 16));
 }
 
+/// Every deed at eight moments, each row with other pups.
+fn deed_sheet() {
+    use pup_client::deeds;
+    let (w, h) = deeds::STILL;
+    let count = deeds::MOMENTS;
+    let mut sheet = filled(count * w, DEEDS.len() as i32 * h, 0x6FA05A);
+    for (row, deed) in DEEDS.iter().enumerate() {
+        let a = dressed([row as u8 * 2, 1 + row as u8, 0, row as u8, 0]);
+        let b = dressed([row as u8 * 2 + 1, 0, row as u8, 0, 0]);
+        for n in 0..count {
+            let age = deed.lasts_ms as i32 * (2 * n + 1) / (2 * count);
+            if (n + row as i32) % 2 == 1 {
+                sheet.rect(n * w, row as i32 * h, w, h, 0x659655);
+            }
+            sheet.draw(&deeds::still(row as u8, Some(age), &a, &b), n * w, row as i32 * h, false);
+        }
+    }
+    save(&sheet, 3, "deeds.png");
+}
+
 fn whole_map() {
-    let map = Map::lake();
     let mut scene = Scene::new(1536, 1152);
     let view = View {
-        centre: map.spawn,
+        corner: (0, 0),
         clock: 41_300,
         now_ms: 1_795_400_300_000,
         minute: 720.0,
         rain: 0.0,
         me: None,
         mark: None,
+        deeds: Vec::new(),
     };
     scene.render(&view, &[], &[]);
     save(&scene.frame, 1, "map.png");
@@ -393,12 +423,81 @@ fn main() {
     for what in std::env::args().skip(1) {
         match what.as_str() {
             "fish" => fish_sheet(),
+            "shapes" => shape_sheets(),
             "pups" => pup_sheets(),
             "scenes" => scenes(),
+            "deeds" => deed_sheet(),
             "map" => whole_map(),
             "toys" => toy_sheet(),
             "props" => props(),
             other => eprintln!("unknown preview: {other}"),
         }
     }
+}
+
+use pup_shared::fish::{Extra, Pattern, Rarity, Shape, Species, Weather};
+
+const SHAPES: [Shape; 38] = {
+    use Shape::*;
+    [
+        Tiny, Slim, Deep, Round, Long, Eel, Flat, Whisker, Armored, Fancy, Seahorse, Ray, Puffer, Sword, Angler, Axolotl,
+        Squid, Crab, Turtle, Jelly, Shrimp, Snail, Frog, Whale, Duck, Dogfish, Letter, Teapot, Boat, Cloud, Key, Crescent,
+        Umbrella, Bones, Sock, Eye, Leaf, Comet,
+    ]
+};
+const PATTERNS: [Pattern; 20] = {
+    use Pattern::*;
+    [
+        Plain, Spots, Stripes, Bands, Scales, Gradient, Patches, Glow, Checks, Rings, Zigzag, Starry, Halves, Masked, Knit,
+        Marble, Scribble, Opal, Drip, Hearts,
+    ]
+};
+const EXTRAS: [Extra; 18] = {
+    use Extra::*;
+    [
+        Crown, Scarf, Lure, Wings, Sprig, Candle, Bubbles, Moustache, Toadstool, Starlet, Blossom, Nightcap, Bow,
+        Spectacles, Satchel, Notes, Steam, Icicles,
+    ]
+};
+const PALETTES: [[u32; 3]; 6] = [
+    [0xE9A24E, 0xFFF0C8, 0x9C3F4E], [0x6FA8C9, 0xF1F7F5, 0xF2C94C], [0xD96F8E, 0xFFE3E0, 0x4C5B94],
+    [0x7DB37A, 0xF3F0C2, 0xB5573A], [0x5B5F97, 0xC9CDEB, 0xFFD98A], [0xF0E6D2, 0xFFFFFF, 0x4A7FA8],
+];
+
+fn sample(shape: Shape, pattern: Pattern, colors: [u32; 3], extra: Option<Extra>) -> Species {
+    Species {
+        name: "", shape, pattern, colors, rarity: Rarity::Common, times: 15, zones: 7, weather: Weather::Any,
+        min_mm: 1, max_mm: 2, extra,
+    }
+}
+
+fn grid(cols: i32, all: &[Species], scale: i32, name: &str) {
+    let (cw, ch) = (art_fish::W + 2, art_fish::H + 2);
+    let rows = (all.len() as i32 + cols - 1) / cols;
+    let mut sheet = filled(cols * cw, rows * ch, 0x2B6377);
+    for (i, s) in all.iter().enumerate() {
+        let (cx, cy) = (i as i32 % cols * cw, i as i32 / cols * ch);
+        if (cx / cw + cy / ch) % 2 == 1 {
+            sheet.rect(cx, cy, cw, ch, mix(0x2B6377, 0x1D4A60, 110));
+        }
+        draw_soft(&mut sheet, &art_fish::draw(s, i as u16), cx + 1, cy + 1);
+    }
+    save(&sheet, scale, name);
+}
+
+fn shape_sheets() {
+    let plain: Vec<_> = SHAPES.iter().enumerate().map(|(n, &s)| sample(s, Pattern::Plain, PALETTES[n % 6], None)).collect();
+    grid(8, &plain, 4, "shapes.png");
+    let dark: Vec<_> = SHAPES.iter().map(|&s| sample(s, Pattern::Plain, [0x101010; 3], None)).collect();
+    grid(8, &dark, 3, "silhouettes.png");
+    let on = [Shape::Deep, Shape::Whale, Shape::Letter, Shape::Turtle, Shape::Sock, Shape::Seahorse];
+    let patterns: Vec<_> = PATTERNS.iter().flat_map(|&p| on.iter().enumerate().map(move |(n, &s)| sample(s, p, PALETTES[(n + p as usize) % 6], None))).collect();
+    grid(12, &patterns, 3, "patterns.png");
+    let mut worn = Vec::new();
+    for (n, &s) in SHAPES.iter().enumerate() {
+        for (k, &e) in EXTRAS.iter().enumerate() {
+            worn.push(sample(s, Pattern::Plain, PALETTES[(n + k) % 6], Some(e)));
+        }
+    }
+    grid(18, &worn, 2, "extras.png");
 }

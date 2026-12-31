@@ -289,7 +289,9 @@ impl Backdrop {
         }
         for (n, time) in RENEWED_IN.into_iter().enumerate() {
             let from = self.next[n];
-            let to = from + h * (painter.clock - clock).abs() / time + 1;
+            // After a late picture the water catches up slowly: the next one
+            // must not be late as well.
+            let to = from + h * (painter.clock - clock).abs().min(34) / time + 1;
             for row in from..to.min(h) {
                 self.fill(cam.0, cam.0 + w, cam.1 + (row - cam.1).rem_euclid(h), painter, [n == 0, n == 1]);
             }
@@ -354,7 +356,7 @@ mod tests {
     fn what_is_kept_is_what_would_be_painted() {
         let (ground, noise) = (Ground::paint(&Map::lake()), Textures::new());
         let view = View {
-            centre: (0, 0), clock: 41_300, now_ms: 1_795_400_300_000, minute: 1300.0, rain: 0.5, me: None, mark: None,
+            corner: (0, 0), clock: 41_300, now_ms: 1_795_400_300_000, minute: 1300.0, rain: 0.5, me: None, mark: None, deeds: Vec::new(),
         };
         let hour = Hour::of(&view);
         let painter = Painter::new(&ground, &noise, &view, &hour);

@@ -3,11 +3,12 @@
 
 use crate::chess::{CHESS_BYTES, Chess};
 use crate::look::{LOOK_BYTES, Look};
+use crate::together::DEEDS;
 use crate::toys::{self, Act, Board, FOUR_H, FOUR_W, Four, Outcome, Placed, State, TAPES, Table};
 use crate::voice::{VOICE_BYTES, Voice};
 
 /// Raise this whenever a message changes. Old clients are asked to reload.
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 4;
 pub const MAX_NAME_CHARS: usize = 16;
 pub const MAX_CHAT_CHARS: usize = 160;
 /// Largest frame the server accepts from a browser.
@@ -43,6 +44,8 @@ pub struct Motion {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Player {
     pub id: u32,
+    /// Stays the same on every visit, so that a muted pup stays muted.
+    pub who: u32,
     pub name: String,
     pub look: Look,
     pub voice: Voice,
@@ -83,6 +86,10 @@ pub enum ClientMsg {
     PackToy,
     /// Uses the toy of a player.
     UseToy { owner: u32, act: Act },
+    /// Asks a pup for something from `together::DEEDS`.
+    Offer { to: u32, deed: u8 },
+    /// Accepts or turns down what a pup asked for.
+    Answer { from: u32, deed: u8, yes: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,8 +114,9 @@ pub enum ServerMsg {
     MoveBack(Motion),
     Bobber { id: u32, at: Option<(u16, u16)> },
     Bite { seed: u32 },
-    /// The bite or reel ended without a fish for this player.
-    BiteOver,
+    /// The bite or reel ended without a fish for this player. From now on the
+    /// pup fishes `alone`: slowly, but it lands what bites by itself.
+    BiteOver { alone: bool },
     Caught { id: u32, species: u16, size_mm: u16, shiny: bool },
     Coins(u32),
     Owned { slot: u8, row: u8 },
@@ -120,6 +128,12 @@ pub enum ServerMsg {
     /// A toy was taken out, or something about it changed.
     Toy(Placed),
     ToyGone(u32),
+    /// A pup asks another one for something. Only these two know.
+    Offer { from: u32, to: u32, deed: u8 },
+    /// The offer was turned down, forgotten or accepted.
+    OfferOver { from: u32, to: u32 },
+    /// Two pups do something together: `a` asked, and stands there now.
+    Together { a: u32, b: u32, deed: u8, at: Motion },
 }
 
 /// Removes control characters and extra spaces and limits the length.
@@ -278,6 +292,9 @@ impl In<'_> {
     fn voice(&mut self) -> Option<Voice> {
         Voice::from_bytes(&self.bytes::<VOICE_BYTES>()?)
     }
+    fn deed(&mut self) -> Option<u8> {
+        self.u8().filter(|d| (*d as usize) < DEEDS.len())
+    }
     /// A number below `limit` that may be missing.
     fn maybe(&mut self, limit: usize) -> Option<Option<u8>> {
         match self.u8()? {
@@ -367,6 +384,8 @@ impl ClientMsg {
             Self::PutToy(kind) => Out::tag(12).u8(*kind),
             Self::PackToy => Out::tag(13),
             Self::UseToy { owner, act } => Out::tag(14).u32(*owner).act(*act),
+            Self::Offer { to, deed } => Out::tag(15).u32(*to).u8(*deed),
+            Self::Answer { from, deed, yes } => Out::tag(16).u32(*from).u8(*deed).u8(*yes as u8),
         }
         .0
     }
@@ -390,6 +409,8 @@ impl ClientMsg {
             12 => Self::PutToy(r.u8()?),
             13 => Self::PackToy,
             14 => Self::UseToy { owner: r.u32()?, act: r.act()? },
+            15 => Self::Offer { to: r.u32()?, deed: r.deed()? },
+            16 => Self::Answer { from: r.u32()?, deed: r.u8()?, yes: r.bool()? },
             _ => return None,
         };
         r.end(msg)
@@ -412,6 +433,7 @@ impl ServerMsg {
             Self::Refused(why) => Out::tag(1).str(why),
             Self::Player(p) => Out::tag(2)
                 .u32(p.id)
+                .u32(p.who)
                 .str(&p.name)
                 .look(&p.look)
                 .voice(&p.voice)
@@ -422,7 +444,7 @@ impl ServerMsg {
             Self::MoveBack(m) => Out::tag(5).motion(m),
             Self::Bobber { id, at } => Out::tag(6).u32(*id).spot(*at),
             Self::Bite { seed } => Out::tag(7).u32(*seed),
-            Self::BiteOver => Out::tag(8),
+            Self::BiteOver { alone } => Out::tag(8).u8(*alone as u8),
             Self::Caught { id, species, size_mm, shiny } => {
                 Out::tag(9).u32(*id).u16(*species).u16(*size_mm).u8(*shiny as u8)
             }
@@ -434,6 +456,9 @@ impl ServerMsg {
             Self::Notice(text) => Out::tag(15).str(text),
             Self::Toy(toy) => Out::tag(16).toy(toy),
             Self::ToyGone(owner) => Out::tag(17).u32(*owner),
+            Self::Offer { from, to, deed } => Out::tag(18).u32(*from).u32(*to).u8(*deed),
+            Self::OfferOver { from, to } => Out::tag(19).u32(*from).u32(*to),
+            Self::Together { a, b, deed, at } => Out::tag(20).u32(*a).u32(*b).u8(*deed).motion(at),
         }
         .0
     }
@@ -460,6 +485,7 @@ impl ServerMsg {
             1 => Self::Refused(r.str()?),
             2 => Self::Player(Player {
                 id: r.u32()?,
+                who: r.u32()?,
                 name: r.str()?,
                 look: r.look()?,
                 voice: r.voice()?,
@@ -471,7 +497,7 @@ impl ServerMsg {
             5 => Self::MoveBack(r.motion()?),
             6 => Self::Bobber { id: r.u32()?, at: r.spot()? },
             7 => Self::Bite { seed: r.u32()? },
-            8 => Self::BiteOver,
+            8 => Self::BiteOver { alone: r.bool()? },
             9 => Self::Caught {
                 id: r.u32()?,
                 species: r.u16()?,
@@ -486,6 +512,9 @@ impl ServerMsg {
             15 => Self::Notice(r.str()?),
             16 => Self::Toy(r.toy()?),
             17 => Self::ToyGone(r.u32()?),
+            18 => Self::Offer { from: r.u32()?, to: r.u32()?, deed: r.deed()? },
+            19 => Self::OfferOver { from: r.u32()?, to: r.u32()? },
+            20 => Self::Together { a: r.u32()?, b: r.u32()?, deed: r.deed()?, at: r.motion()? },
             _ => return None,
         };
         r.end(msg)
@@ -509,6 +538,8 @@ mod tests {
             ClientMsg::Tap { t_ms: 1234 },
             ClientMsg::Chat("ahoj, berou?".into()),
             ClientMsg::Emote(3),
+            ClientMsg::Offer { to: 70_000, deed: 1 },
+            ClientMsg::Answer { from: 9, deed: 2, yes: true },
             ClientMsg::Buy { slot: 2, row: 7 },
             ClientMsg::SetLook(crate::look::presets()[5].1),
             ClientMsg::Rename("Rex".into()),
@@ -551,6 +582,7 @@ mod tests {
             ServerMsg::Refused("reload".into()),
             ServerMsg::Player(Player {
                 id: 9,
+                who: 70_001,
                 name: "Rex".into(),
                 look: crate::look::presets()[3].1,
                 voice: Voice::of(9),
@@ -562,12 +594,15 @@ mod tests {
             ServerMsg::MoveBack(M),
             ServerMsg::Bobber { id: 9, at: None },
             ServerMsg::Bite { seed: 0xDEAD_BEEF },
-            ServerMsg::BiteOver,
+            ServerMsg::BiteOver { alone: true },
             ServerMsg::Caught { id: 9, species: 42, size_mm: 512, shiny: true },
             ServerMsg::Coins(12),
             ServerMsg::Owned { slot: 1, row: 1 },
             ServerMsg::Chat { id: 9, text: "haf".into() },
             ServerMsg::Emote { id: 9, emote: 1 },
+            ServerMsg::Offer { from: 9, to: 70_000, deed: 5 },
+            ServerMsg::OfferOver { from: 9, to: 7 },
+            ServerMsg::Together { a: 9, b: 7, deed: 0, at: M },
             ServerMsg::Weather { raining: false },
             ServerMsg::Notice("hi".into()),
             ServerMsg::ToyGone(5),

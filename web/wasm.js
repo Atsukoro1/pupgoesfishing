@@ -5,7 +5,7 @@ const { instance } = await WebAssembly.instantiateStreaming(fetch("pup.wasm")).c
   const old = error instanceof WebAssembly.CompileError;
   const note = document.querySelector("#offline");
   note.textContent = old ? "This browser is too old for the game. Please update it." : "The game did not load. Please reload the page.";
-  note.hidden = false;
+  note.showPopover();
   throw error;
 });
 

@@ -1,7 +1,7 @@
-// Music and sounds, all made here from oscillators and noise. Nothing is
-// recorded and nothing loops: the tune is written while it plays, from the
-// time of day and the place where the pup stands. Everybody at the lake hears
-// the same phrase at the same moment, because it follows the clock.
+// Music and sounds, made here from oscillators and noise. The tune is written
+// while it plays, from the time of day and the place where the pup stands. Only
+// the cold blue side has a recorded song. Everybody at the lake hears the same
+// at the same moment, because all of it follows the clock.
 
 import { saved } from "./dom.js";
 import { tapes } from "./tapes.js";
@@ -74,6 +74,7 @@ export function orchestra(ctx) {
   const nature = gain(1, master);
   const effects = gain(1, master);
   const voices = gain(1, master);
+  const song = gain(0, master);
   // A boombox has small speakers: little bass and a nose. It gets quieter and
   // moves to one side when the pup walks away from it.
   const boombox = gain(0, master);
@@ -127,17 +128,21 @@ export function orchestra(ctx) {
     return osc;
   }
 
-  const send = (dry, wet) => {
-    const node = gain(dry, music);
-    node.connect(gain(wet / Math.max(dry, 0.01), room));
+  const send = (dry, wet, [close, far] = [music, room]) => {
+    const node = gain(dry, close);
+    node.connect(gain(wet / Math.max(dry, 0.01), far));
     return node;
   };
-  const pads = filter("lowpass", 900, send(0.7, 0.6));
-  const kalimba = send(0.85, 0.3);
-  const bells = send(0.4, 0.85);
-  const lead = filter("lowpass", 1500, send(0.6, 0.5));
-  const low = filter("lowpass", 420, send(0.9, 0.05));
-  const drums = send(0.8, 0.12);
+  // What `writeBar` plays, which makes way for the song.
+  const tune = [gain(1, music), gain(1, room)];
+  const pads = filter("lowpass", 900, send(0.7, 0.6, tune));
+  const kalimba = send(0.85, 0.3, tune);
+  const bells = send(0.4, 0.85, tune);
+  /** The ice and the star whale. */
+  const calls = send(0.4, 0.85);
+  const lead = filter("lowpass", 1500, send(0.6, 0.5, tune));
+  const low = filter("lowpass", 420, send(0.9, 0.05, tune));
+  const drums = send(0.8, 0.12, tune);
 
   // A quarter pulse, the voice of old handhelds.
   const pulse = (() => {
@@ -307,14 +312,14 @@ export function orchestra(ctx) {
     if (mood.warm < 0.4 && often(0.12)) {
       // Ice sings now and then.
       const f = hertz([74, 77, 81, 86][Math.floor(Math.random() * 4)]);
-      tone(later(), f * 1.5, { level: 0.02, attack: 0.3, decay: 1.6, slide: f, to: bells });
+      tone(later(), f * 1.5, { level: 0.02, attack: 0.3, decay: 1.6, slide: f, to: calls });
     }
     if (mood.whale > 0.05 && often(0.22)) {
       const f = 120 + Math.random() * 70;
       const up = Math.random() < 0.5;
       const t = later();
       for (const [times, part] of [[1, 1], [2.01, 0.3], [3.02, 0.1]]) {
-        tone(t, f * times, { level: 0.13 * part * mood.whale, attack: 1.1, decay: 2.8, slide: f * times * (up ? 1.55 : 0.68), to: bells });
+        tone(t, f * times, { level: 0.13 * part * mood.whale, attack: 1.1, decay: 2.8, slide: f * times * (up ? 1.55 : 0.68), to: calls });
       }
     }
   }
@@ -330,9 +335,13 @@ export function orchestra(ctx) {
 
   const ring = gain(1, effects);
   ring.connect(roomFx);
-  const chime = (at, notes, gap, level, decay = 0.7) => notes.forEach((note, k) => {
-    tone(at + k * gap, hertz(note), { level, decay, to: ring });
-    tone(at + k * gap, hertz(note) * 3, { level: level * 0.12, decay: decay * 0.3, to: ring });
+  /** What other pups do sounds from their side and more quietly. */
+  const across = ctx.createStereoPanner();
+  across.connect(ring);
+  const there = gain(1, across);
+  const chime = (at, notes, gap, level, decay = 0.7, to = ring) => notes.forEach((note, k) => {
+    tone(at + k * gap, hertz(note), { level, decay, to });
+    tone(at + k * gap, hertz(note) * 3, { level: level * 0.12, decay: decay * 0.3, to });
   });
   const splash = (at, level, pitch) => {
     const env = gain(0, effects);
@@ -351,8 +360,8 @@ export function orchestra(ctx) {
     noise(at, 0.03, filter("bandpass", 2300 * high, env, 1.2));
   };
   /** Air that something moves through. */
-  function swish(t, level, low, high, long) {
-    const env = gain(0, effects);
+  function swish(t, level, low, high, long, to = effects) {
+    const env = gain(0, to);
     env.gain.setValueAtTime(0, t);
     env.gain.linearRampToValueAtTime(level, t + long * 0.4);
     env.gain.exponentialRampToValueAtTime(0.0001, t + long);
@@ -360,6 +369,16 @@ export function orchestra(ctx) {
     air.frequency.setValueAtTime(low, t);
     air.frequency.exponentialRampToValueAtTime(high, t + long);
     noise(t, long, air);
+  }
+
+  /** Two paws that meet. */
+  function clap(t, level) {
+    for (const [late, part] of [[0, 1], [0.012, 0.6]]) {
+      const env = gain(0, there);
+      env.gain.setValueAtTime(level * part, t + late);
+      env.gain.exponentialRampToValueAtTime(0.0001, t + late + 0.09);
+      noise(t + late, 0.1, filter("bandpass", 1300, env, 0.8));
+    }
   }
 
   const sounds = {
@@ -391,13 +410,45 @@ export function orchestra(ctx) {
     piece: (t) => knock(t, 0.2),
     dice(t) { for (let k = 0; k < 7; k++) knock(t + 0.09 * k + Math.random() * 0.04, 0.16 - k * 0.012, 1.3 + Math.random() * 0.7); },
     kick(t) { tone(t, 230, { level: 0.2, decay: 0.16, slide: 95, to: effects }); knock(t, 0.06, 0.6); },
+    asked: (t) => chime(t, [76, 81, 84], 0.09, 0.1, 0.4),
+    highfive(t) {
+      clap(t, 0.42);
+      chime(t + 0.05, [77, 84, 89], 0.06, 0.08, 0.5, there);
+    },
+    kiss(t) {
+      // Lips that part: a squeak up and a small pop.
+      tone(t, 620, { level: 0.1, attack: 0.05, decay: 0.12, slide: 1500, to: there });
+      tone(t + 0.13, 420, { type: "triangle", level: 0.2, attack: 0.002, decay: 0.06, slide: 900, to: there });
+      chime(t + 0.22, [81, 84, 88, 93], 0.09, 0.07, 1, there);
+    },
+    hug(t) {
+      swish(t, 0.05, 300, 700, 0.35, there);
+      chime(t + 0.1, [65, 69, 72, 76], 0.05, 0.08, 1.8, there);
+    },
+    boop(t) {
+      tone(t, 700, { level: 0.24, attack: 0.002, decay: 0.12, slide: 1150, to: there });
+      chime(t + 0.12, [89], 0, 0.05, 0.3, there);
+    },
+    pat(t) {
+      for (let k = 0; k < 6; k++) {
+        swish(t + k * 0.34, 0.08, 500, 1100, 0.14, there);
+        tone(t + k * 0.34, 190, { level: 0.07, decay: 0.08, slide: 130, to: there });
+      }
+      chime(t + 0.5, [72, 76, 79], 0.34, 0.05, 0.6, there);
+    },
+    dance(t) {
+      // Three bars of a jig in the steps of the pups.
+      const tune = [77, 81, 84, 81, 82, 86, 89, 86, 84, 81, 77, 79, 77];
+      tune.forEach((note, k) => chime(t + k * 0.35 - 0.02, [note, note - 5], 0.175, 0.075, 0.3, there));
+      for (let k = 0; k < 13; k++) (k % 2 ? clap(t + k * 0.35, 0.12) : tone(t + k * 0.35, 110, { level: 0.2, decay: 0.16, slide: 55, to: there }));
+    },
     tape(t) { knock(t, 0.14, 0.7); knock(t + 0.12, 0.1, 0.9); },
     gameover(t) { knock(t, 0.18); chime(t + 0.15, [72, 76, 79, 84], 0.11, 0.1, 0.9); },
   };
 
   const kit = { ctx, gain, filter, noise, tone, pulse };
   return {
-    ctx, music, nature, effects, voices, boombox, side, box,
+    ctx, music, nature, effects, voices, boombox, side, box, across, there, song, tune,
     writeBar, scatter, setAir, sounds, tapes: tapes(kit), say: mouth({ ...kit, out: voices }),
   };
 }
@@ -413,6 +464,67 @@ let nextSecond = 0;
 let near = { tape: -1, loud: 0, pan: 0 };
 let deck = null;
 
+/** The song of the cold side. A new pass begins every so many seconds, under
+ *  the last notes of the one before. */
+const SONG = { url: "music/demoamb.mp3", every: 220, level: 1.4 };
+const song = {
+  buffer: null, busy: false,
+  /** How much of the music it is where the pup stands, and since when none. */
+  part: 0, left: 0,
+  /** What is playing or about to: { begin, node, out }. */
+  passes: [],
+};
+
+async function fetchSong() {
+  song.busy = true;
+  try {
+    const answer = await fetch(SONG.url);
+    if (!answer.ok) throw new Error(answer.status);
+    // A lower rate than usual, because minutes of music take a lot of memory.
+    song.buffer = await new OfflineAudioContext(2, 1, 32_000).decodeAudioData(await answer.arrayBuffer());
+    song.left = band.ctx.currentTime;
+    setMood({});
+    compose();
+  } catch {
+    // The written tune goes on, and the song is tried again later.
+    await new Promise((done) => setTimeout(done, 20_000));
+  }
+  song.busy = false;
+}
+
+function endPass({ node, out }, now) {
+  out.gain.setTargetAtTime(0, now, 0.2);
+  node.stop(now + 1.5);
+}
+
+function playSong(now, clock) {
+  const wanted = song.part > 0 && levels.on && levels.music > 0;
+  if (wanted) song.left = now;
+  // Passes that lost the clock, as when a phone slept, or that nobody hears.
+  const first = now - (clock % SONG.every);
+  const kept = song.passes.filter((p) => now < p.begin + song.buffer.duration
+    && (wanted || now - song.left < 6) && [-1, 0, 1].some((n) => Math.abs(p.begin - first - n * SONG.every) < 1));
+  for (const pass of song.passes) if (!kept.includes(pass)) endPass(pass, now);
+  song.passes = kept;
+  if (!wanted) {
+    if (mood.warm >= 0.98 && now - song.left > 180) song.buffer = null;
+    return;
+  }
+  for (const begin of [first, first + SONG.every]) {
+    if (begin > now + 30 || kept.some((p) => Math.abs(p.begin - begin) < 1)) continue;
+    const { ctx } = band;
+    const [node, out] = [ctx.createBufferSource(), ctx.createGain()];
+    node.buffer = song.buffer;
+    node.connect(out).connect(band.song);
+    if (begin < now) {
+      out.gain.setValueAtTime(0, now);
+      out.gain.linearRampToValueAtTime(1, now + 0.4);
+    }
+    node.start(Math.max(begin, now), Math.max(0, now - begin));
+    kept.push({ begin, node, out });
+  }
+}
+
 const apply = () => {
   if (!band) return;
   const set = (node, name, part, slowly) => {
@@ -423,6 +535,10 @@ const apply = () => {
   // The music of the lake steps back for a boombox.
   set("music", "music", 1 - near.loud * 0.94, 0.3);
   set("boombox", "music", near.loud ** 1.4, 0.15);
+  // One turns into the other without getting quieter on the way.
+  const turn = song.part * Math.PI / 2;
+  set("song", "music", (1 - near.loud * 0.94) * SONG.level * Math.sin(turn), 0.8);
+  for (const { gain } of band.tune) gain.setTargetAtTime(Math.cos(turn), band.ctx.currentTime, 0.8);
   set("nature", "nature", 1, 0.08);
   set("effects", "effects", 1, 0.08);
   set("voices", "voices", 1, 0.08);
@@ -471,10 +587,13 @@ function compose() {
   if (levels.on && levels.music > 0) {
     nextBar = Math.max(nextBar, Math.ceil(clock / BAR));
     while (nextBar * BAR < clock + BAR * 1.2) {
-      band.writeBar(nextBar, now + nextBar * BAR - clock, mood);
+      if (song.part < 1) band.writeBar(nextBar, now + nextBar * BAR - clock, mood);
       nextBar++;
     }
+    // From the border on, so that it is there when the pup arrives.
+    if (mood.warm < 0.98 && !song.buffer && !song.busy) fetchSong();
   }
+  if (song.buffer) playSong(now, clock);
   playTape(now, clock);
   if (levels.on && levels.nature > 0) {
     nextSecond = Math.max(nextSecond, now);
@@ -501,10 +620,20 @@ export function setVolume(name, value) {
   apply();
 }
 
-export function setMood(next) { mood = { ...mood, ...next }; }
+export function setMood(next) {
+  mood = { ...mood, ...next };
+  // All of it where the land is blue, nothing where it is gold.
+  const part = song.buffer ? Math.max(0, Math.min(1, (0.6 - mood.warm) / 0.35)) : 0;
+  if (part === song.part) return;
+  song.part = part;
+  apply();
+}
 
-export function play(name) {
-  if (band?.ctx.state === "running" && levels.on) band.sounds[name]?.(band.ctx.currentTime + 0.01);
+/** `where` is only for what two pups do: { pan, level }. */
+export function play(name, where) {
+  if (band?.ctx.state !== "running" || !levels.on) return;
+  if (where) [band.across.pan.value, band.there.gain.value] = [where.pan, where.level];
+  band.sounds[name]?.(band.ctx.currentTime + 0.01);
 }
 
 /** Speaks what `plan` of voice.js made of a message. Returns a function that

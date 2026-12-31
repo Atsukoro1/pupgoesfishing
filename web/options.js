@@ -1,8 +1,8 @@
 // Options and help: loudness, the pup's voice, the keys and the recovery code.
 
 import { catalog, face, pup } from "./wasm.js";
-import { $, copy, el, fill, icon, saved } from "./dom.js";
-import { pump } from "./net.js";
+import { $, copy, el, fill, icon, refill, saved } from "./dom.js";
+import { online, pump } from "./net.js";
 import { plan } from "./voice.js";
 import * as sound from "./sound.js";
 
@@ -10,13 +10,15 @@ const dialog = $("#options");
 /** What to do and with which keys; words stand between them. */
 const KEYS = [
   ["Walk", "W", "A", "S", "D", "or a click"],
-  ["Cast", "Space", "or a click"],
-  ["Reel in", "Space", "or a click"],
+  ["Cast and reel in", "Space", "or a click"],
   ["Pull the line in", "R"],
   ["Sit or stand", "X"],
   ["Chat", "Enter"],
   ["Emotes", "1", "to", "8"],
-  ["Pup, book, toys", "C", "B", "T"],
+  ["The pup beside you", "E", "or a click"],
+  ["Answer a pup", "Y", "or", "N"],
+  ["Pup, book, toys, pups", "C", "B", "T", "P"],
+  ["Sound, options", "M", "O"],
 ];
 const isKey = (word) => word.length === 1 || word === "Space" || word === "Enter";
 /** The pictures of the voices, in the order of `KINDS` in voice.rs. */
@@ -42,7 +44,13 @@ export function setMe(id) {
   me = id;
 }
 
+/** The voice was changed while nobody could hear about it. */
+let untold = false;
+/** It was the voice of another pup. */
+export const forgetVoice = () => { untold = false; };
+
 export function setVoice(next) {
+  if (untold) return save();
   // While the window is open, the sliders know better.
   if (!dialog.open) voice = next;
 }
@@ -66,6 +74,8 @@ function hear(text = SAYINGS[said++ % SAYINGS.length]) {
 function save() {
   clearTimeout(timer);
   timer = 0;
+  untold = !online();
+  if (untold) return;
   pup.set_voice(...voice);
   pump();
 }
@@ -88,7 +98,7 @@ function voiceSection() {
   const section = el("section");
   const render = () => {
     mouth.replaceChildren(face(me));
-    section.replaceChildren(
+    refill(section,
       el("h3", {}, "Your voice"),
       el("div.kinds", {}, catalog.voices.map((name, n) => el("button.slot", {
         type: "button", "aria-pressed": voice[0] === n,
@@ -115,6 +125,18 @@ function voiceSection() {
   return section;
 }
 
+/** Pups that want to be left alone say no by themselves, see together.js. */
+function askSwitch() {
+  const node = el("button.switch", {
+    type: "button", "aria-pressed": !saved.get("alone", false),
+    onclick: () => {
+      saved.set("alone", !saved.get("alone", false));
+      node.setAttribute("aria-pressed", !saved.get("alone", false));
+    },
+  }, "Pups may ask me for hugs and the like");
+  return node;
+}
+
 export function open({ onSound, askCode }) {
   const loud = (label, name, picture, after) => slider(label, sound.volume(name) * 100, (value) => {
     sound.setVolume(name, value / 100);
@@ -128,7 +150,8 @@ export function open({ onSound, askCode }) {
         loud("Effects", "effects", "spark", () => sound.play("hit")), loud("Voices", "voices", "talk", () => hear("Hello there!"))),
       voiceSection()),
     el("div", {},
-      el("section", {}, el("h3", {}, "Keys"),
+      el("section", {}, el("h3", {}, "Other pups"), askSwitch()),
+      el("section.forkeys", {}, el("h3", {}, "Keys"),
         el("dl.keys", {}, KEYS.map(([what, ...how]) => [
           el("dt", {}, what), el("dd", {}, how.map((word) => el(isKey(word) ? "kbd" : "span", {}, word)))]))),
       el("section", {}, el("h3", {}, "Recovery code"),

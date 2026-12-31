@@ -7,6 +7,7 @@ use crate::art_pup;
 use crate::art_toys;
 use crate::backdrop::{Backdrop, Painter, Textures, tex, tones};
 use crate::canvas::{Canvas, LIT, OPAQUE, bayer, mix, shade};
+use crate::deeds;
 use crate::ground::{Ground, SHADED, WORLD_H, WORLD_W};
 use crate::light::{around, daylight, lit_by, sky};
 use crate::mood::Mood;
@@ -27,7 +28,29 @@ pub struct PupView<'a> {
     pub prize: Option<Prize<'a>>,
     /// Breathing out: head and shoulders sink by a pixel.
     pub exhaling: bool,
+    /// How far it stands from its pixel, if it is between two, see `Walker`.
+    pub between: Option<(f32, f32)>,
+    /// It hides whatever is further back than this row.
+    pub front: i32,
+    /// Pixels above the ground.
+    pub lift: i32,
+    /// What it asks another pup for.
+    pub asks: Option<u8>,
 }
+
+/// A pup on its way, cut out of the finished picture. The page lays it over
+/// the world, so that it can stand between two pixels of the world, and walks
+/// as smoothly as the screen allows.
+pub struct Walker {
+    /// Its place on the frame, and how much further right and down it stands.
+    pub at: (i32, i32),
+    pub part: (f32, f32),
+    /// 0 where something hides it.
+    pub px: Vec<u32>,
+}
+
+/// The size of its picture, with room for the shadow.
+pub const WALKER: (i32, i32) = (art_pup::W, art_pup::H + 1);
 
 /// A fish that jumps out of the water and is held up.
 #[derive(Clone, Copy)]
@@ -63,7 +86,7 @@ enum Mover<'a> {
 impl Mover<'_> {
     fn y(&self) -> i32 {
         match self {
-            Mover::Pup(p) => p.y,
+            Mover::Pup(p) => p.front,
             Mover::Toy(t) => t.y,
         }
     }
@@ -84,8 +107,8 @@ pub struct LineView {
 }
 
 pub struct View {
-    /// World position of the middle of the screen.
-    pub centre: (i32, i32),
+    /// World position of the top left corner of the frame.
+    pub corner: (i32, i32),
     /// Runs on for animation, in milliseconds.
     pub clock: u32,
     /// Unix time in milliseconds, for what everybody sees at the same moment.
@@ -98,6 +121,18 @@ pub struct View {
     pub me: Option<(i32, i32)>,
     /// Where the player clicked to walk, and how far the mark has faded.
     pub mark: Option<((i32, i32), f32)>,
+    /// What pups do together.
+    pub deeds: Vec<DeedView>,
+}
+
+/// Something two pups do together, for the hearts and sparks over them.
+pub struct DeedView {
+    pub deed: u8,
+    /// Milliseconds since it began.
+    pub age: i32,
+    /// The mouths of the one who asked and the other one.
+    pub a: (i32, i32),
+    pub b: (i32, i32),
 }
 
 struct Light {
@@ -165,6 +200,8 @@ pub struct Scene {
     /// How round lights fade, by their radius.
     halos: HashMap<i32, Halo>,
     mood: Mood,
+    /// The pups that are between two pixels in this frame.
+    pub walkers: Vec<Walker>,
 }
 
 /// A quarter of a round light, in sixteenths of the steps it fades in.
@@ -316,6 +353,7 @@ impl Scene {
             ground,
             sprites,
             standing,
+            walkers: Vec::new(),
             lilies: (0..8).map(art_props::lily).collect(),
             floating,
             whale: art_props::whale(),
@@ -350,14 +388,15 @@ impl Scene {
         ]
     }
 
-    /// World position of the top left corner of the screen.
-    pub fn camera(&self, centre: (i32, i32)) -> (i32, i32) {
-        let fit = |c: i32, view: i32, world: i32| (c - view / 2).clamp(0, (world - view).max(0));
+    /// The top left corner of the frame with a point in the middle, but never
+    /// beyond the edge of the world.
+    pub fn corner(&self, centre: (f32, f32)) -> (f32, f32) {
+        let fit = |c: f32, view: i32, world: i32| (c - (view / 2) as f32).clamp(0.0, (world - view).max(0) as f32);
         (fit(centre.0, self.frame.w, WORLD_W), fit(centre.1, self.frame.h, WORLD_H))
     }
 
     pub fn render(&mut self, view: &View, pups: &[PupView], toys: &[ToyView]) {
-        let cam = self.camera(view.centre);
+        let cam = view.corner;
         let hour = Hour::of(view);
         self.draw_ground(cam, view, &hour);
         self.draw_fish_shadows(cam, view.clock, &hour);
@@ -376,7 +415,61 @@ impl Scene {
         self.mood.lay(&mut self.frame, cam, view, &hour, &self.ground, &self.backdrop, &self.glow);
         self.draw_rain(cam, view);
         self.draw_notes(cam, view, toys);
+        self.cut_walkers();
         self.draw_overhead(cam, view, pups);
+    }
+
+    /// Draws a pup and notes which pixels are its own.
+    fn draw_walker(&mut self, cam: (i32, i32), view: &View, p: &PupView, part: (f32, f32)) {
+        let at = (p.x - cam.0 - art_pup::FEET.0, p.y - cam.1 - art_pup::FEET.1);
+        let place = |n: i32| (at.0 + n % WALKER.0, at.1 + n / WALKER.0);
+        let size = 0..WALKER.0 * WALKER.1;
+        let before: Vec<u32> = size.clone().map(|n| self.frame.get(place(n).0, place(n).1)).collect();
+        self.draw_pup(cam, view, p);
+        let own = |n: i32| {
+            let new = self.frame.get(place(n).0, place(n).1);
+            if new == before[n as usize] { 0 } else { new }
+        };
+        let px = size.map(own).collect();
+        self.walkers.push(Walker { at, part, px });
+    }
+
+    /// Shows every pixel of the walkers together with what the frame has there.
+    fn each_walker_pixel(&mut self, change: impl Fn(&mut u32, u32)) {
+        for walker in &mut self.walkers {
+            for (n, p) in walker.px.iter_mut().enumerate().filter(|(_, p)| **p != 0) {
+                let n = n as i32;
+                change(p, self.frame.get(walker.at.0 + n % WALKER.0, walker.at.1 + n / WALKER.0));
+            }
+        }
+    }
+
+    /// Draws something that walkers behind it can be seen through. Whatever
+    /// else is drawn over a walker hides it.
+    fn see_through(&mut self, draw: impl FnOnce(&mut Canvas)) {
+        self.each_walker_pixel(|p, now| *p = if *p == now { now } else { 0 });
+        draw(&mut self.frame);
+        self.each_walker_pixel(|p, now| *p = now);
+    }
+
+    /// Lifts the walkers off the finished picture.
+    fn cut_walkers(&mut self) {
+        self.each_walker_pixel(|p, now| *p = OPAQUE | now);
+        // They stand up to a pixel further right and down than they were
+        // drawn. What comes to light there continues what is next to it.
+        for walker in &self.walkers {
+            let (w, h) = WALKER;
+            let own = |x: i32, y: i32| (0..w).contains(&x) && (0..h).contains(&y) && walker.px[(y * w + x) as usize] != 0;
+            for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| own(x, y)) {
+                let next = [(-1, 0), (0, -1), (-1, -1)].into_iter().find(|d| !own(x + d.0, y + d.1));
+                if let Some((dx, dy)) = next {
+                    let (px, py) = (walker.at.0 + x, walker.at.1 + y);
+                    if px + dx >= 0 && py + dy >= 0 {
+                        self.frame.set(px, py, self.frame.get(px + dx, py + dy));
+                    }
+                }
+            }
+        }
     }
 
     fn draw_ground(&mut self, cam: (i32, i32), view: &View, hour: &Hour) {
@@ -597,6 +690,7 @@ impl Scene {
     }
 
     fn draw_standing(&mut self, cam: (i32, i32), view: &View, pups: &[PupView], toys: &[ToyView]) {
+        self.walkers.clear();
         let mut order: Vec<Mover> = toys.iter().map(Mover::Toy).chain(pups.iter().map(Mover::Pup)).collect();
         order.sort_by_key(Mover::y);
         let mut next = order.into_iter().peekable();
@@ -614,11 +708,15 @@ impl Scene {
             self.draw_mover(cam, view, m);
         }
         self.standing = standing;
+        self.each_walker_pixel(|p, now| *p = if *p == now { now } else { 0 });
     }
 
     fn draw_mover(&mut self, cam: (i32, i32), view: &View, mover: Mover) {
         match mover {
-            Mover::Pup(p) => self.draw_pup(cam, view, p),
+            Mover::Pup(p) => match p.between {
+                Some(part) => self.draw_walker(cam, view, p, part),
+                None => self.draw_pup(cam, view, p),
+            },
             Mover::Toy(t) => {
                 let (x, y) = (t.x - cam.0, t.y - cam.1);
                 self.shadow(x + 1, y, (t.shadow - t.lift / 4).max(3));
@@ -656,14 +754,16 @@ impl Scene {
 
     fn shadow(&mut self, x: i32, y: i32, half: i32) {
         let ry = (half as f32 * 0.38).max(2.0);
-        for dy in -(ry as i32)..=ry as i32 {
-            for dx in -half..=half {
-                let d = (dx * dx) as f32 / (half * half) as f32 + (dy * dy) as f32 / (ry * ry);
-                if d <= 1.0 && (d < 0.75 || (x + dx + y + dy) & 1 == 0) {
-                    self.frame.blend(x + dx, y + dy, 0x2C1650, 84);
+        self.see_through(|frame| {
+            for dy in -(ry as i32)..=ry as i32 {
+                for dx in -half..=half {
+                    let d = (dx * dx) as f32 / (half * half) as f32 + (dy * dy) as f32 / (ry * ry);
+                    if d <= 1.0 && (d < 0.75 || (x + dx + y + dy) & 1 == 0) {
+                        frame.blend(x + dx, y + dy, 0x2C1650, 84);
+                    }
                 }
             }
-        }
+        });
     }
 
     fn draw_prop(&mut self, cam: (i32, i32), view: &View, it: &Standing) {
@@ -673,37 +773,46 @@ impl Scene {
         if shadow > 0 {
             self.shadow(sx + shadow / 5, sy - 1, shadow);
         }
-        let s = &self.sprites[it.sprite];
+        let sprites = std::mem::take(&mut self.sprites);
+        let s = &sprites[it.sprite];
         let foot = if it.flip { s.art.w - 1 - s.foot.0 } else { s.foot.0 };
         let (left, up) = (sx - foot, sy - s.foot.1);
-        // See-through while the player stands behind it.
+        // See-through while the player stands behind it, or two pups who kiss.
+        let pairs = view.deeds.iter().flat_map(|d| [d.a, d.b]).map(|(x, y)| (x, y + 13));
         let faded = s.art.h > 40
             && !matches!(it.kind, Some(Prop::Islet | Prop::Rib))
-            && view.me.is_some_and(|(mx, my)| {
+            && view.me.into_iter().chain(pairs).any(|(mx, my)| {
                 my < y - 4 && my - 8 > y - s.art.h && (mx - x).abs() < s.art.w / 2 - 4
             });
         let wind = view.clock as f32 / 1000.0;
         let gust = 0.75 + (wind * 0.37 + x as f32 * 0.004).sin() * 0.35 + view.rain * 0.5;
         let lift = ((wind * 1.1 + x as f32 * 0.7).sin() * s.hover.1).round() as i32;
         let split = s.hover.0 + lift;
-        for row in lift.min(0)..s.art.h {
-            // The hovering part moves as one, the rows at its edge stretch.
-            let from = if row < split { row - lift } else { row };
-            let height = (s.foot.1 - row).max(0) as f32 / s.art.h as f32;
-            let wave = (wind * 1.5 + x as f32 * 0.03 + row as f32 * 0.05).sin();
-            let shift = (wave * gust * s.sway * height * height).round() as i32;
-            for col in 0..s.art.w {
-                let p = s.art.get(if it.flip { s.art.w - 1 - col } else { col }, from);
-                if p < LIT {
-                    continue;
-                }
-                let (px, py) = (left + col + shift, up + row);
-                match (faded, p >= OPAQUE) {
-                    (true, _) => self.frame.blend(px, py, p & 0xFF_FFFF, 96),
-                    (_, true) => self.frame.set(px, py, p & 0xFF_FFFF),
-                    _ => self.frame.glow(px, py, p),
+        let paint = |frame: &mut Canvas| {
+            for row in lift.min(0)..s.art.h {
+                // The hovering part moves as one, the rows at its edge stretch.
+                let from = if row < split { row - lift } else { row };
+                let height = (s.foot.1 - row).max(0) as f32 / s.art.h as f32;
+                let wave = (wind * 1.5 + x as f32 * 0.03 + row as f32 * 0.05).sin();
+                let shift = (wave * gust * s.sway * height * height).round() as i32;
+                for col in 0..s.art.w {
+                    let p = s.art.get(if it.flip { s.art.w - 1 - col } else { col }, from);
+                    if p < LIT {
+                        continue;
+                    }
+                    let (px, py) = (left + col + shift, up + row);
+                    match (faded, p >= OPAQUE) {
+                        (true, _) => frame.blend(px, py, p & 0xFF_FFFF, 96),
+                        (_, true) => frame.set(px, py, p & 0xFF_FFFF),
+                        _ => frame.glow(px, py, p),
+                    }
                 }
             }
+        };
+        if faded {
+            self.see_through(paint);
+        } else {
+            paint(&mut self.frame);
         }
         // Blades of the ground itself grow over the feet.
         for &(col, row) in &s.roots {
@@ -732,6 +841,7 @@ impl Scene {
             }
             _ => {}
         }
+        self.sprites = sprites;
     }
 
     /// Water that pours off an islet and turns to mist.
@@ -819,7 +929,7 @@ impl Scene {
         if let Some(line) = p.line.filter(|_| behind) {
             self.draw_line(cam, view.clock, p, line);
         }
-        let (left, top) = (x - art_pup::FEET.0, y - art_pup::FEET.1);
+        let (left, top) = (x - art_pup::FEET.0, y - art_pup::FEET.1 - p.lift);
         self.frame.draw(p.art, left, top, false);
         if p.exhaling {
             // Everything above the belly moves down over it.
@@ -1189,7 +1299,14 @@ impl Scene {
             } else if let Some(n) = p.emote {
                 let hop = (view.clock as i32 / 220 % 2).abs();
                 self.bubble(x, y - 4 - hop, n);
+            } else if let Some(deed) = p.asks {
+                let hop = (view.clock as i32 / 180 % 6 - 4).max(0);
+                self.icon_bubble(x, y - 4 - hop, deeds::icon(deed));
             }
+        }
+        for d in &view.deeds {
+            let on_screen = |p: (i32, i32)| (p.0 - cam.0, p.1 - cam.1);
+            deeds::sparkle(&mut self.frame, d.deed, d.age, on_screen(d.a), on_screen(d.b));
         }
     }
 
@@ -1204,7 +1321,12 @@ impl Scene {
             ["bbbb...", "..b....", ".b.....", "bbbb...", "....bbb", ".....b.", "....bbb"],
             [".......", "tt...tt", "ttttttt", ".ttttt.", "ttttttt", "tt...tt", "......."],
         ];
-        let Some(icon) = ICONS.get(emote as usize) else { return };
+        if let Some(icon) = ICONS.get(emote as usize) {
+            self.icon_bubble(x, y, icon);
+        }
+    }
+
+    fn icon_bubble(&mut self, x: i32, y: i32, icon: &[&str]) {
         let (left, top) = (x - 7, y - 15);
         self.frame.rect(left + 1, top - 1, 12, 14, 0x3A3348);
         self.frame.rect(left - 1, top + 1, 16, 10, 0x3A3348);
@@ -1222,6 +1344,9 @@ impl Scene {
                 'b' => 0x4F86C6,
                 'o' => 0xF08A3C,
                 't' => 0xC9A06A,
+                'p' => 0xF29BB2,
+                'w' => 0xFFFFFF,
+                'n' => 0x8C6BD0,
                 _ => 0x3A3348,
             })
         });
@@ -1341,5 +1466,47 @@ impl Moon {
         });
         let tone = if pit { 1 } else if d2 > (MOON.2 - 5).pow(2) { 3 } else { 2 };
         Some((self.tones[tone], (self.strength * if pit { 176.0 } else { 208.0 }) as i32))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art_pup::Frame;
+    use pup_shared::look::Look;
+    use pup_shared::proto::Dir;
+
+    #[test]
+    fn walkers_lie_exactly_where_they_were_cut_out() {
+        let art = art_pup::draw(&Look::default(), Dir::Right, Frame::Walk(1), false);
+        let mut scene = Scene::new(200, 150);
+        let (x, y) = scene.map.spawn;
+        // In the open, behind each other, at the edge and behind a tree.
+        let tree = scene.standing.iter().find(|s| s.kind == Some(Prop::CloudTree)).map(|s| (s.x, s.y)).unwrap();
+        for places in [vec![(x, y)], vec![(x, y), (x + 9, y + 6)], vec![(x - 98, y)], vec![(tree.0 + 5, tree.1 - 12)], vec![(tree.0, tree.1 - 14), (tree.0 + 6, tree.1 - 10)]] {
+            let (ox, oy) = places[0];
+            let corner = if places[0].0 == x - 98 { (x - 100, y - 75) } else { (ox - 100, oy - 75) };
+            let view = View { corner, clock: 41_300, now_ms: 1_795_400_300_000, minute: 1200.0, rain: 0.3, me: Some(places[0]), mark: None, deeds: Vec::new() };
+            let mut picture = |between| {
+                let pups: Vec<PupView> = places
+                    .iter()
+                    .map(|&(x, y)| PupView { x, y, front: y, lift: 0, asks: None, art: &art, sitting: false, line: None, emote: None, prize: None, exhaling: false, between })
+                    .collect();
+                scene.render(&view, &pups, &[]);
+                let mut whole = scene.frame.clone();
+                for w in &scene.walkers {
+                    for (n, p) in w.px.iter().enumerate().filter(|(_, p)| **p != 0) {
+                        whole.set(w.at.0 + n as i32 % WALKER.0, w.at.1 + n as i32 / WALKER.0, *p);
+                    }
+                }
+                (scene.walkers.len(), whole.px)
+            };
+            // Twice, because the glow of a lamp is collected now and then.
+            picture(None);
+            let (none, plain) = picture(None);
+            let (count, laid) = picture(Some((0.0, 0.0)));
+            assert_eq!((none, count), (0, places.len()));
+            assert!(plain == laid, "{places:?} look different");
+        }
     }
 }

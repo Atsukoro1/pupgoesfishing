@@ -9,5 +9,6 @@ pub mod proto;
 pub mod reel;
 pub mod rng;
 pub mod rules;
+pub mod together;
 pub mod toys;
 pub mod voice;

@@ -1,0 +1,181 @@
+// High fives, kisses and the like: the menu that opens over a pup, and the
+// cards with which one pup asks another.
+
+import { catalog, face, picture, pup } from "./wasm.js";
+import { $, el, icon, lower, offer, saved } from "./dom.js";
+import { pump } from "./net.js";
+import * as sound from "./sound.js";
+import { once } from "./toys.js";
+
+/** What the other pup reads, and what the one who asked reads. */
+const WORDS = [
+  [(who) => `${who} holds up a paw.`, (who) => `You hold up a paw for ${who}.`, "High five!"],
+  [(who) => `${who} would like a kiss.`, (who) => `You asked ${who} for a kiss.`, "Kiss"],
+  [(who) => `${who} would like a hug.`, (who) => `You asked ${who} for a hug.`, "Hug"],
+  [(who) => `${who} wants to boop your nose.`, (who) => `You want to boop ${who}.`, "Boop!"],
+  [(who) => `${who} wants to pat your head.`, (who) => `You offered ${who} a head pat.`, "Pat me"],
+  [(who) => `${who} asks you to dance.`, (who) => `You asked ${who} to dance.`, "Dance"],
+];
+
+const menu = $("#meet");
+const cards = $("#asks");
+
+/** Where the menu is a sheet at the lower edge instead of over the pup. */
+const narrow = matchMedia("(max-width: 760px), (max-height: 520px)");
+
+/** Set by main.js: { me, name(id), isMuted(id), mute(id), focus(), closeWindows() }. */
+let game;
+export function connect(it) { game = it; }
+
+/** Whose menu is open, 0 for nobody's. */
+let open = 0;
+export const isOpen = () => open > 0;
+
+/** The two pups in the picture play their part while `node` is pointed at. */
+function still(deed, id, node) {
+  const canvas = picture(pup.draw_deed(deed, id, -1), catalog.deedSize);
+  let since = 0;
+  const step = () => {
+    if (!since) return;
+    const age = performance.now() - since;
+    const lasts = catalog.deeds[deed][1];
+    const next = picture(pup.draw_deed(deed, id, Math.floor(age % (lasts + 500))), catalog.deedSize);
+    const c = canvas.getContext("2d");
+    c.clearRect(0, 0, canvas.width, canvas.height);
+    c.drawImage(next, 0, 0);
+    if (canvas.isConnected) setTimeout(step, 70);
+  };
+  const begin = () => { if (!since) { since = performance.now(); step(); } };
+  const end = () => { since = 0; };
+  node?.addEventListener("pointerenter", begin);
+  node?.addEventListener("focus", begin);
+  node?.addEventListener("pointerleave", end);
+  node?.addEventListener("blur", end);
+  return { canvas, begin };
+}
+
+export function show(id) {
+  if (!id || id === game.me() || !game.name(id)) return;
+  open = id;
+  const name = game.name(id);
+  const muted = game.isMuted(id);
+  const buttons = catalog.deeds.map(([label], n) => {
+    const button = el("button.slot", { type: "button", onclick: () => choose(n) });
+    button.append(still(n, id, button).canvas, el("span", {}, label), el("kbd", {}, n + 1));
+    return button;
+  });
+  menu.replaceChildren(
+    el("header", {}, face(id), el("strong", {}, name),
+      el("button.tool", {
+        type: "button", title: muted ? `Listen to ${name} again` : `Mute ${name}`,
+        onclick: () => { game.mute(id); show(id); },
+      }, icon(muted ? "hush" : "horn")),
+      el("button.tool.coral", { type: "button", "aria-label": "Close", onclick: hide }, icon("close"))),
+    el("div.deeds", {}, buttons),
+  );
+  menu.hidden = false;
+  place();
+}
+
+export function hide() {
+  open = 0;
+  menu.hidden = true;
+}
+
+/** Keeps the menu over its pup. Small screens show it at the lower edge. */
+export function place(at = game.at(open)) {
+  if (!open) return;
+  if (!at) return hide();
+  if (narrow.matches) {
+    menu.style.transform = "";
+    return;
+  }
+  const { offsetWidth: w, offsetHeight: h } = menu;
+  const zoom = Number(getComputedStyle(menu).zoom) || 1;
+  const fit = (v, size, whole) => Math.max(12, Math.min(whole / zoom - size - 12, v));
+  // Over the head if there is room, else under the feet.
+  const above = at.y / zoom - at.tall / zoom - h - 18;
+  const x = fit(at.x / zoom - w / 2, w, innerWidth);
+  const y = above >= 12 ? above : fit(at.y / zoom + 34, h, innerHeight);
+  menu.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+}
+
+export function choose(deed) {
+  if (!open || !catalog.deeds[deed]) return;
+  const id = open;
+  once();
+  hide();
+  pup.ask(id, deed);
+  pump();
+  game.focus();
+}
+
+// --- asking and answering ------------------------------------------------------
+
+/** What is being asked: { from, to, card }. */
+const asks = [];
+
+export function onOffer({ from, to, deed }) {
+  const mine = from === game.me();
+  // Whoever wants to be left alone does not have to say no every time.
+  if (!mine && (game.isMuted(from) || saved.get("alone", false))) return answer(from, deed, false);
+  const who = game.name(mine ? to : from) ?? "Somebody";
+  const [theirs, ours, yes] = WORDS[deed];
+  const { canvas, begin } = still(deed, mine ? to : from);
+  const card = el(mine ? "div.ask.mine" : "div.ask", { role: mine ? "status" : "alertdialog", "aria-label": theirs(who) },
+    canvas,
+    el("div", {}, el("p", {}, mine ? ours(who) : theirs(who)),
+      !mine && el("div.row", {},
+        el("button.main", { type: "button", onclick: () => { once(); answer(from, deed, true); } }, yes, el("kbd", {}, "Y")),
+        el("button", { type: "button", onclick: () => { once(); answer(from, deed, false); } }, "No", el("kbd", {}, "N")))));
+  onOver({ from, to });
+  // The card lies under an open window, a message lies over it.
+  const note = !mine && document.querySelector("dialog:modal")
+    ? offer(theirs(who), yes, () => { game.closeWindows(); answer(from, deed, true); }, 0) : null;
+  asks.push({ from, to, deed, card, note });
+  cards.append(card);
+  begin();
+  if (!mine) {
+    sound.play("asked");
+  }
+}
+
+// Without a window in front the card is enough.
+document.addEventListener("close", () => {
+  if (document.querySelector("dialog:modal")) return;
+  for (const it of asks) if (it.note) it.note = void lower(it.note);
+}, { capture: true });
+
+export function onOver({ from, to }) {
+  const n = asks.findIndex((a) => a.from === from && a.to === to);
+  if (n < 0) return;
+  const [{ card, note }] = asks.splice(n, 1);
+  card.remove();
+  if (note) lower(note);
+}
+
+function answer(from, deed, yes) {
+  pup.answer(from, deed, yes ? 1 : 0);
+  pump();
+}
+
+/** The name of the one who has waited longest for an answer, or "". */
+export const waiting = () => game?.name(asks.find((a) => a.to === game.me())?.from) ?? "";
+
+/** Answers the one who has waited longest. Returns whether anybody asked. */
+export function reply(yes) {
+  const first = asks.find((a) => a.to === game.me());
+  if (first) answer(first.from, first.deed, yes);
+  return !!first;
+}
+
+export function forget(id) {
+  if (open === id) hide();
+}
+
+export function clear() {
+  hide();
+  for (const { note } of asks) if (note) lower(note);
+  asks.length = 0;
+  cards.replaceChildren();
+}

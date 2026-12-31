@@ -26,6 +26,7 @@ const COLORS = {
 };
 
 const ICONS = {
+  search: "..kkkk....../.kwwwwk...../kwllllwk..../kwllllwk..../kwllllwk..../kwllllwk..../.kwwwwkk..../..kkkktkk.../......kttk../.......kttk./........kttk/.........kk.",
   paw: "...kk..kk.../..kttkkttk../..kttkkttk../.k.kk..kk.k./kttk....kttk/kttk.kk.kttk/.kk.kttk.kk./...kttttk.../..kttttttk../..kttttttk../..kttkkttk../...kk..kk...",
   fish: "............/....kkkk..../..kkooookk.k/.kooooooookk/kowkoooyooko/kowkooyooook/koooooyoooko/.kooooooookk/..kkooookk.k/....kkkk..../............/............",
   people: "............/..kk...kk.../.kttk.kssk../.kttk.kssk../..kk...kk.../.kttk.kssk../kttttkssssk./kttttkssssk./kttttkssssk./.kkkk.kkkk../............/............",
@@ -126,9 +127,13 @@ export const EMOTES = [
   ["Bone", "......./tt...tt/ttttttt/.ttttt./ttttttt/tt...tt/......."],
 ].map(([name, rows]) => ({ name, url: draw(rows) }));
 
+/** What could not be kept in the browser, for this visit. */
+const unkept = new Map();
+
 /** Values kept in this browser. Works without storage too, for one visit. */
 export const saved = {
   get(key, otherwise = null) {
+    if (unkept.has(key)) return unkept.get(key) ?? otherwise;
     try {
       return JSON.parse(localStorage.getItem(`pup.${key}`)) ?? otherwise;
     } catch {
@@ -138,8 +143,10 @@ export const saved = {
   set(key, value) {
     try {
       localStorage.setItem(`pup.${key}`, JSON.stringify(value));
+      unkept.delete(key);
       return true;
     } catch {
+      unkept.set(key, value);
       return false;
     }
   },
@@ -152,27 +159,81 @@ export function toast(message, ...more) {
   return raise(el("div.toast", {}, message, ...more));
 }
 
-export function raise(node) {
-  toasts.append(node);
-  while (toasts.children.length > 3) toasts.firstChild.remove();
-  // Showing it again moves it above a window that opened in the meantime.
-  if (toasts.matches(":popover-open")) toasts.hidePopover();
-  toasts.showPopover();
-  const seconds = 2.5 + node.textContent.length / 18;
-  setTimeout(() => {
-    node.remove();
-    if (!toasts.children.length && toasts.matches(":popover-open")) toasts.hidePopover();
-  }, seconds * 1000);
+/** A message with a button, such as for taking something back. */
+export function offer(message, label, onclick, seconds = 8) {
+  const button = el("button.sun", { type: "button", onclick: () => { lower(node); onclick(); } }, label);
+  const node = raise(el("div.toast", {}, message, button), seconds);
   return node;
 }
 
-/** Fills a window with its sign, a close button and content. */
+/** `seconds` is how long it stays; 0 keeps it until `lower` takes it away. */
+export function raise(node, seconds = 2.5 + node.textContent.length / 18) {
+  toasts.append(node);
+  while (toasts.children.length > 3) toasts.firstChild.remove();
+  liftToasts();
+  if (seconds) setTimeout(() => lower(node), seconds * 1000);
+  return node;
+}
+
+export function lower(node) {
+  node.remove();
+  if (!toasts.children.length && toasts.matches(":popover-open")) toasts.hidePopover();
+}
+
+/** Shown again, messages lie above a window that opened in the meantime. */
+export function liftToasts() {
+  if (toasts.matches(":popover-open")) toasts.hidePopover();
+  if (toasts.children.length) toasts.showPopover();
+}
+
+const nameOf = (node) => node.dataset.key ?? node.getAttribute("aria-label") ?? node.dataset.tip ?? (node.title || node.textContent);
+
+/** Replaces what is in a node, but keeps where it was scrolled to and which
+ *  button had the keyboard. */
+export function refill(node, ...content) {
+  const scrolled = [node, ...node.querySelectorAll("*")].filter((it) => it.scrollTop || it.scrollLeft)
+    .map((it) => [it === node ? "" : `.${[...it.classList].join(".")}`, it.scrollTop, it.scrollLeft]);
+  const had = node.contains(document.activeElement) && document.activeElement !== node ? document.activeElement : null;
+  const [tag, name] = had ? [had.tagName, nameOf(had)] : [];
+  node.replaceChildren(...content.flat(Infinity).filter((it) => it != null && it !== false));
+  for (const [selector, top, left] of scrolled) {
+    const it = selector === "" ? node : selector !== "." && node.querySelector(selector);
+    if (it) [it.scrollTop, it.scrollLeft] = [top, left];
+  }
+  if (!had) return;
+  const same = [...node.querySelectorAll(tag)].find((it) => nameOf(it) === name && !it.disabled);
+  (same ?? node.closest("dialog"))?.focus({ preventScroll: true });
+}
+
+/** The key by the letter that is printed on it, because Y and Z change places
+ *  on many keyboards. */
+export const printed = (e) => (/^[a-z]$/i.test(e.key) ? `Key${e.key.toUpperCase()}` : e.code);
+
+/** Fills a window with its sign, content and a close button. Filled again, it
+ *  stays scrolled where it was. The window itself gets the keyboard when it
+ *  opens, so that Space does not press the first button by accident. */
 export function fill(dialog, title, ...content) {
-  dialog.replaceChildren(
-    el("button.close.coral", { type: "button", "aria-label": "Close", onclick: () => dialog.close() }, icon("close")),
-    ...(title ? [el("h2.sign", {}, title)] : []),
+  dialog.tabIndex = -1;
+  dialog.autofocus = true;
+  refill(dialog,
+    title && el("h2.sign", {}, title),
     el("div.inside", {}, content),
-  );
+    el("button.close.coral", { type: "button", "aria-label": "Close", onclick: () => dialog.close() }, icon("close")));
+}
+
+/** Asks a question in a small window. Resolves to true or false; closing the
+ *  window means no. */
+export function ask(question, yes, no) {
+  return new Promise((done) => {
+    const dialog = el("dialog.board.question", { "aria-label": question });
+    const answer = (value) => { done(value); dialog.close(); };
+    dialog.append(el("div.inside", {}, el("p", {}, question), el("div.row.centre", {},
+      el("button", { type: "button", onclick: () => answer(true) }, yes),
+      el("button.main", { type: "button", autofocus: true, onclick: () => answer(false) }, no))));
+    dialog.addEventListener("close", () => { done(false); setTimeout(() => dialog.remove(), 400); });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
 }
 
 export const RARITY = ["Common", "Uncommon", "Rare", "Epic", "Legendary"];
@@ -198,6 +259,13 @@ export async function copy(value) {
     await navigator.clipboard.writeText(value);
     toast("Copied.");
   } catch {
-    toast("The browser did not allow copying. Select the text and copy it yourself.");
+    // Without HTTPS there is no copying, so it is shown instead.
+    const box = el("dialog.board.question", { "aria-label": "Copy this" }, el("div.inside", {},
+      el("p", {}, "The browser did not allow copying. Select this and copy it yourself:"),
+      el("p.secret", {}, value),
+      el("div.row.centre", {}, el("button.main", { type: "button", onclick: () => box.close() }, "Done"))));
+    box.addEventListener("close", () => setTimeout(() => box.remove(), 400));
+    document.body.append(box);
+    box.showModal();
   }
 }

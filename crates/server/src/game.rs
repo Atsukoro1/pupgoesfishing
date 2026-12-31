@@ -1,6 +1,7 @@
 //! The world. One task owns a `Game` and feeds it messages and ticks, so there
 //! are no locks. Time is always passed in, which lets tests skip hours.
 
+mod together;
 mod toys;
 
 use crate::db::{Account, Db};
@@ -59,7 +60,12 @@ struct Line {
     at: (u16, u16),
     zone: u8,
     state: LineState,
+    /// Bites in a row that nobody answered.
+    missed: u32,
 }
+
+/// After so many missed bites the player is thought to be away.
+const AWAY_AFTER: u32 = 3;
 
 enum LineState {
     /// `idle` marks the slow rhythm for players who are away. Only those bites
@@ -92,6 +98,7 @@ impl Session {
     fn player(&self, id: u32) -> Player {
         Player {
             id,
+            who: self.account as u32,
             name: self.name.clone(),
             look: self.look,
             voice: self.voice,
@@ -108,6 +115,10 @@ pub struct Game {
     players: HashMap<u32, Session>,
     /// Toys that are out, by the id of their owner.
     toys: HashMap<u32, toys::Out>,
+    /// What pups asked each other for, by the id of the one who asked.
+    offers: HashMap<u32, together::Offer>,
+    /// Who should not ask whom until when.
+    pauses: HashMap<(i64, i64), u64>,
     next_id: u32,
     raining: bool,
     /// Players whose connection cannot keep up; removed on the next tick.
@@ -133,6 +144,8 @@ impl Game {
             rng: Rng::new(seed),
             players: HashMap::new(),
             toys: HashMap::new(),
+            offers: HashMap::new(),
+            pauses: HashMap::new(),
             next_id: 1,
             raining: is_raining(now),
             lagging: Vec::new(),
@@ -183,7 +196,7 @@ impl Game {
             eprintln!("could not open an account: {e}");
             "Your saved game could not be opened. Please try again later.".to_string()
         };
-        let (account, new_code) = if code.trim().is_empty() {
+        let (mut account, new_code) = if code.trim().is_empty() {
             let name = clean_text(name, MAX_NAME_CHARS);
             let name = if name.is_empty() { "Pup".to_string() } else { name };
             self.db.create(&name, now).map_err(failed)?
@@ -196,24 +209,44 @@ impl Game {
             self.players.iter().find(|(_, s)| s.account == account.id).map(|(id, _)| *id);
         if let Some(old) = elsewhere {
             self.send(old, &ServerMsg::Refused("You opened the game somewhere else.".into()));
+            // Its place is saved only now, after the account was read.
+            account.at = self.players.get(&old).map(|s| (s.motion.x, s.motion.y));
             self.leave(old, now);
         }
 
         Ok(self.enter(out, account, new_code, now))
     }
 
+    /// New pups arrive next to each other, not on top of each other.
+    fn arrival(&mut self) -> (u16, u16) {
+        let (sx, sy) = self.map.spawn;
+        let mut best = ((sx, sy), 0);
+        for n in 0..40 {
+            // Further away the more pups there are.
+            let wide = 12 + n * 2;
+            let (dx, dy) = (self.rng.range(0, wide * 2) as i32 - wide as i32, self.rng.range(0, wide) as i32 - 8);
+            let steps = dx.abs().max(dy.abs()).max(1);
+            if !(0..=steps).all(|i| self.map.walkable(sx + dx * i / steps, sy + dy * i / steps)) {
+                continue;
+            }
+            let at = (sx + dx, sy + dy);
+            let others = self.players.values().map(|s| (s.motion.x as i32, s.motion.y as i32));
+            let room = others.map(|o| (o.0 - at.0).pow(2) + (o.1 - at.1).pow(2)).min().unwrap_or(i32::MAX);
+            if room > best.1 {
+                best = (at, room);
+            }
+            if room >= 26 * 26 {
+                break;
+            }
+        }
+        (best.0.0 as u16, best.0.1 as u16)
+    }
+
     fn enter(&mut self, out: Sender<Bytes>, account: Account, code: String, now: u64) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        // New pups arrive next to each other, not on top of each other.
-        let (sx, sy) = self.map.spawn;
-        let arrive = (sx + self.rng.range(0, 24) as i32 - 12, sy + self.rng.range(0, 40) as i32 - 20);
-        let (sx, sy) = if self.map.walkable(arrive.0, arrive.1) { arrive } else { (sx, sy) };
-        let spawn = (sx as u16, sy as u16);
-        let (x, y) = account
-            .at
-            .filter(|&(x, y)| self.map.walkable(x as i32, y as i32))
-            .unwrap_or(spawn);
+        let place = account.at.filter(|&(x, y)| self.map.walkable(x as i32, y as i32));
+        let (x, y) = place.unwrap_or_else(|| self.arrival());
         let session = Session {
             out,
             account: account.id,
@@ -229,9 +262,9 @@ impl Game {
             frames: Bucket::new(120.0, 40.0, now),
             actions: Bucket::new(10.0, 2.0, now),
             chats: Bucket::new(5.0, 0.5, now),
-            // Enough for the steps of five seconds at once: a slow connection
+            // Enough for the steps of twelve seconds at once: a slow connection
             // delivers them together, and the pup must not be thrown back.
-            steps: Bucket::new(proto::WALK_SPEED as f32 * 5.0, proto::WALK_SPEED as f32 * 1.3, now),
+            steps: Bucket::new(proto::WALK_SPEED as f32 * 12.0, proto::WALK_SPEED as f32 * 1.3, now),
         };
         let me = session.player(id);
         let others: Vec<_> = self.players.iter().map(|(id, s)| s.player(*id)).collect();
@@ -258,6 +291,7 @@ impl Game {
 
     pub fn leave(&mut self, id: u32, now: u64) {
         if let Some(s) = self.players.remove(&id) {
+            self.forget_offers(id);
             self.rise(id);
             self.pack_toy(id);
             saved("a position", self.db.save_exit(s.account, (s.motion.x, s.motion.y), now));
@@ -290,6 +324,8 @@ impl Game {
                 | ClientMsg::PutToy(_)
                 | ClientMsg::PackToy
                 | ClientMsg::UseToy { .. }
+                | ClientMsg::Offer { .. }
+                | ClientMsg::Answer { .. }
         );
         if limited && !s.actions.take(1.0, now) {
             return;
@@ -313,6 +349,8 @@ impl Game {
             ClientMsg::PutToy(kind) => self.on_put_toy(id, kind),
             ClientMsg::PackToy => self.pack_toy(id),
             ClientMsg::UseToy { owner, act } => self.on_use_toy(id, owner, act),
+            ClientMsg::Offer { to, deed } => self.on_offer(id, to, deed, now),
+            ClientMsg::Answer { from, deed, yes } => self.on_answer(id, from, deed, yes, now),
         }
     }
 
@@ -329,6 +367,9 @@ impl Game {
             }
             s.motion = to;
             s.moved = true;
+            if matches!(&s.line, Some(Line { state: LineState::Reeling { .. }, .. })) {
+                self.notice(id, "It got away!");
+            }
             self.pull_in(id);
             self.walked(id, to);
         } else if to != from {
@@ -344,7 +385,12 @@ impl Game {
             return self.notice(id, "The line does not reach the water there.");
         };
         let until = now + secs(&mut self.rng, ACTIVE_BITE_SECS);
-        s.line = Some(Line { at, zone, state: LineState::Waiting { until, idle: false } });
+        // Casting again while waiting does not start the wait again.
+        let until = match &s.line {
+            Some(Line { state: LineState::Waiting { until: old, idle: false }, .. }) => *old,
+            _ => until,
+        };
+        s.line = Some(Line { at, zone, state: LineState::Waiting { until, idle: false }, missed: 0 });
         self.broadcast(&ServerMsg::Bobber { id, at: Some(at) });
     }
 
@@ -363,8 +409,14 @@ impl Game {
                 let LineState::Bite { seed, .. } = *state else { return };
                 *state = LineState::Reeling { reel: Reel::new(seed), swing_from: now };
             }
+            // The player is back and wants to fish along.
+            Some(Line { state: state @ LineState::Waiting { idle: true, .. }, missed, .. }) => {
+                *missed = 0;
+                *state = LineState::Waiting { until: now + secs(&mut self.rng, ACTIVE_BITE_SECS), idle: false };
+                self.send(id, &ServerMsg::BiteOver { alone: false });
+            }
             // Too late: tell the browser to close the minigame.
-            _ => self.send(id, &ServerMsg::BiteOver),
+            _ => self.send(id, &ServerMsg::BiteOver { alone: false }),
         }
     }
 
@@ -379,18 +431,21 @@ impl Game {
         let step = if honest { reel.tap(t_ms as u32) } else { Step::Lost };
         match step {
             Step::Hit | Step::Miss => {}
-            Step::Landed(quality) => self.end_bite(id, Some(quality), false, now),
+            Step::Landed(quality) => self.end_bite(id, Some(quality), true, now),
             Step::Lost => {
                 self.notice(id, "It got away!");
-                self.end_bite(id, None, false, now);
+                self.end_bite(id, None, true, now);
             }
         }
     }
 
     /// Ends a bite, with a fish if `quality` is given, and waits for the next.
-    fn end_bite(&mut self, id: u32, quality: Option<u32>, idle: bool, now: u64) {
+    /// `answered` tells whether the player did something about it.
+    fn end_bite(&mut self, id: u32, quality: Option<u32>, answered: bool, now: u64) {
         let Some(s) = self.players.get_mut(&id) else { return };
         let Some(line) = &mut s.line else { return };
+        line.missed = if answered { 0 } else { line.missed + 1 };
+        let idle = line.missed >= AWAY_AFTER;
         let wait = secs(&mut self.rng, if idle { IDLE_BITE_SECS } else { ACTIVE_BITE_SECS });
         line.state = LineState::Waiting { until: now + wait, idle };
         let conditions = Conditions {
@@ -398,10 +453,12 @@ impl Game {
             zone: line.zone,
             time: rules::time_mask(rules::minute_of_day(now)),
             raining: self.raining,
+            home: Map::home(line.at.0 as i32, line.at.1 as i32),
         };
-        let catch = quality.and_then(|q| rules::roll(&conditions, q, &mut self.rng));
+        let known = |id: u16| s.log.contains_key(&id);
+        let catch = quality.and_then(|q| rules::roll(&conditions, q, known, &mut self.rng));
         let Some(catch) = catch else {
-            return self.send(id, &ServerMsg::BiteOver);
+            return self.send(id, &ServerMsg::BiteOver { alone: idle });
         };
 
         let entry = s.log.entry(catch.species).or_insert(LogEntry {
@@ -501,6 +558,7 @@ impl Game {
 
         self.tick_lines(now);
         self.tick_toys();
+        self.tick_offers(now);
 
         let moved: Vec<_> = self
             .players
@@ -541,7 +599,7 @@ impl Game {
             self.send(id, &ServerMsg::Bite { seed });
         }
         for (id, quality) in over {
-            self.end_bite(id, quality, true, now);
+            self.end_bite(id, quality, false, now);
         }
     }
 }
@@ -696,7 +754,7 @@ mod tests {
         let (now, _) = wait_for_bite(&mut g, &mut c, T0);
         g.handle(c.id, ClientMsg::StartReel, now);
         g.handle(c.id, ClientMsg::Tap { t_ms: 1_500 }, now + 1);
-        assert!(c.read().contains(&ServerMsg::BiteOver));
+        assert!(c.read().contains(&ServerMsg::BiteOver { alone: false }));
         assert_eq!(g.players[&c.id].coins, 0);
     }
 
@@ -711,9 +769,28 @@ mod tests {
             now = bite + BITE_WINDOW_MS;
             g.tick(now);
             let msgs = c.read();
-            assert!(msgs.contains(&ServerMsg::BiteOver), "{msgs:?}");
+            assert!(msgs.contains(&ServerMsg::BiteOver { alone: false }), "{msgs:?}");
         }
         assert!(g.players[&c.id].log.is_empty());
+    }
+
+    #[test]
+    fn the_pup_fishes_alone_until_the_player_is_back() {
+        let mut g = game();
+        let mut c = join(&mut g, "", "Rex", T0);
+        go_fishing(&mut g, &mut c, T0);
+        let mut now = T0;
+        for missed in 1..=AWAY_AFTER {
+            now = wait_for_bite(&mut g, &mut c, now).0;
+            now += BITE_WINDOW_MS;
+            g.tick(now);
+            assert_eq!(c.read(), [ServerMsg::BiteOver { alone: missed == AWAY_AFTER }]);
+        }
+        // Nothing to reel in, so this means: I am here.
+        g.handle(c.id, ClientMsg::StartReel, now);
+        assert_eq!(c.read(), [ServerMsg::BiteOver { alone: false }]);
+        let (bite, _) = wait_for_bite(&mut g, &mut c, now);
+        assert!(bite - now <= ACTIVE_BITE_SECS.1 as u64 * 1000 + TICK_MS, "the bite took {} ms", bite - now);
     }
 
     #[test]
@@ -823,14 +900,29 @@ mod tests {
     }
 
     #[test]
+    fn new_pups_have_room() {
+        let mut g = game();
+        for n in 0..12 {
+            join(&mut g, "", "Rex", T0 + n);
+        }
+        let at: Vec<_> = g.players.values().map(|s| (s.motion.x as i32, s.motion.y as i32)).collect();
+        for (n, a) in at.iter().enumerate() {
+            assert!(at[..n].iter().all(|b| (a.0 - b.0).pow(2) + (a.1 - b.1).pow(2) >= 18 * 18), "{at:?}");
+        }
+    }
+
+    #[test]
     fn the_same_account_plays_only_once() {
         let mut g = game();
         let mut a = join(&mut g, "", "Rex", T0);
         let msgs = a.read();
         let ServerMsg::Welcome { code, .. } = &msgs[0] else { panic!() };
-        join(&mut g, code, "", T0);
+        let there = Motion { x: g.players[&a.id].motion.x + 7, ..g.players[&a.id].motion };
+        g.handle(a.id, ClientMsg::Move(there), T0 + 100);
+        let b = join(&mut g, code, "", T0 + 200);
         assert!(matches!(a.read().as_slice(), [ServerMsg::Refused(_)]));
         assert_eq!(g.online(), 1);
+        assert_eq!(g.players[&b.id].motion.x, there.x, "the pup goes on from where it was");
     }
 
     #[test]

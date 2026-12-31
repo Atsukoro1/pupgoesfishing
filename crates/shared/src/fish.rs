@@ -14,6 +14,36 @@ pub enum Shape {
     Whisker,
     Armored,
     Fancy,
+    // Animals
+    Seahorse,
+    Ray,
+    Puffer,
+    Sword,
+    Angler,
+    Axolotl,
+    Squid,
+    Crab,
+    Turtle,
+    Jelly,
+    Shrimp,
+    Snail,
+    Frog,
+    Whale,
+    Duck,
+    Dogfish,
+    // Things that were dreamt
+    Letter,
+    Teapot,
+    Boat,
+    Cloud,
+    Key,
+    Crescent,
+    Umbrella,
+    Bones,
+    Sock,
+    Eye,
+    Leaf,
+    Comet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +56,41 @@ pub enum Pattern {
     Gradient,
     Patches,
     Glow,
+    Checks,
+    Rings,
+    Zigzag,
+    Starry,
+    Halves,
+    Masked,
+    Knit,
+    Marble,
+    Scribble,
+    Opal,
+    Drip,
+    Hearts,
+}
+
+/// Something small that a fish wears or carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extra {
+    Crown,
+    Scarf,
+    Lure,
+    Wings,
+    Sprig,
+    Candle,
+    Bubbles,
+    Moustache,
+    Toadstool,
+    Starlet,
+    Blossom,
+    Nightcap,
+    Bow,
+    Spectacles,
+    Satchel,
+    Notes,
+    Steam,
+    Icicles,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,8 +139,18 @@ pub struct Species {
     pub weather: Weather,
     pub min_mm: u16,
     pub max_mm: u16,
+    pub extra: Option<Extra>,
 }
 
+impl Species {
+    /// The same fish with something small on it.
+    pub const fn with(mut self, extra: Extra) -> Self {
+        self.extra = Some(extra);
+        self
+    }
+}
+
+/// One row of a table.
 #[allow(clippy::too_many_arguments)]
 const fn f(
     name: &'static str,
@@ -89,14 +164,14 @@ const fn f(
     min_mm: u16,
     max_mm: u16,
 ) -> Species {
-    Species { name, shape, pattern, colors, rarity, times, zones, weather, min_mm, max_mm }
+    Species { name, shape, pattern, colors, rarity, times, zones, weather, min_mm, max_mm, extra: None }
 }
 
 pub const IDS_PER_LOCATION: u16 = 1000;
 
 pub fn species_of(location: u16) -> &'static [Species] {
     match location {
-        0 => LAKE,
+        0 => &LAKE,
         _ => &[],
     }
 }
@@ -105,15 +180,166 @@ pub fn get(id: u16) -> Option<&'static Species> {
     species_of(id / IDS_PER_LOCATION).get((id % IDS_PER_LOCATION) as usize)
 }
 
-use Pattern::*;
-use Rarity::*;
-use Shape::*;
-use Weather::{Any, Clear, Rain};
-use time::{ALL as AL, DAWN as DN, DAY as DY, DUSK as DK, NIGHT as NT};
-use zone::{ALL as AZ, DEEP as D, REEDS as R, SHORE as S};
+/// The words that rows are written in.
+mod words {
+    pub use super::Extra::*;
+    pub use super::Pattern::*;
+    pub use super::Rarity::*;
+    pub use super::Shape::*;
+    pub use super::Weather::{Any, Clear, Rain};
+    pub use super::time::{ALL as AL, DAWN as DN, DAY as DY, DUSK as DK, NIGHT as NT};
+    pub use super::zone::{ALL as AZ, DEEP as D, REEDS as R, SHORE as S};
+    pub use super::Species;
+    pub(super) use super::f;
+}
+use words::*;
+
+mod reeds;
+mod meadow;
+mod grove;
+mod campfire;
+mod moon;
+mod cold;
+mod watchers;
+mod rain;
+mod sky;
+#[cfg(test)]
+mod tests;
+
+/// Fish in a chapter of the book.
+pub const CHAPTER: usize = 100;
+/// The chapter that comes with the rain instead of living in one place.
+pub const RAIN: usize = 8;
+
+pub struct Chapter {
+    pub title: &'static str,
+    /// Where its fish are at home, see `map::HOMES`.
+    pub home: &'static str,
+    /// A line shows for every quarter of the chapter that was caught.
+    pub verse: [&'static str; 4],
+    /// The fish on its flag.
+    pub mascot: u16,
+}
 
 #[rustfmt::skip]
-static LAKE: &[Species] = &[
+pub const CHAPTERS: [Chapter; 10] = [
+    Chapter {
+        title: "The Lake", mascot: 43,
+        home: "At home in the quiet north-west of the lake.",
+        verse: [
+            "The lake was here before the island.",
+            "It never found out who put the island around it.",
+            "It has decided to be polite about it.",
+            "You may stay. You fish very gently.",
+        ],
+    },
+    Chapter {
+        title: "Reeds & Dock", mascot: 100,
+        home: "At home among the reeds, by the boardwalk and around the dock.",
+        verse: [
+            "Things fall off a dock. A spoon, a button, a word.",
+            "The reeds pick them up and sort them by size.",
+            "Some of them grow fins while they wait.",
+            "Nothing is lost here. It is only late.",
+        ],
+    },
+    Chapter {
+        title: "Sleepy Meadow", mascot: 200,
+        home: "At home on the shore below the willows.",
+        verse: [
+            "Somebody very big is asleep in the grass.",
+            "We talk quietly and butter the bread on both sides.",
+            "Once a day the sleeper smiles, and the tea stays warm.",
+            "Nobody asks what the dream is about. It is us.",
+        ],
+    },
+    Chapter {
+        title: "Amber Grove", mascot: 300,
+        home: "At home under the autumn trees west of the dock.",
+        verse: [
+            "It has been October here for quite some time.",
+            "The leaves have jobs now, and opinions.",
+            "Every evening one of them lets go and learns to swim.",
+            "The others clap. It sounds like rain on a roof.",
+        ],
+    },
+    Chapter {
+        title: "Campfire", mascot: 400,
+        home: "At home in the bay in front of the fire.",
+        verse: [
+            "The fire knows one story and tells it differently.",
+            "Sometimes there is a bear in it. Once there was soup.",
+            "The fish come close to hear how it ends.",
+            "It ends with somebody saying: one more.",
+        ],
+    },
+    Chapter {
+        title: "Sunken Moon", mascot: 500,
+        home: "At home over the moon. Cast far from the end of the dock.",
+        verse: [
+            "The moon went for a swim and liked it.",
+            "Now the tide has nobody to ask the way.",
+            "At night it hums, and the whole lake lies down.",
+            "Do not reel it in. It is where it wants to be.",
+        ],
+    },
+    Chapter {
+        title: "Cold Side", mascot: 600,
+        home: "At home by the whale bones and below the crystals.",
+        verse: [
+            "Here a whale lay down, before there were clocks.",
+            "Somebody knitted it a scarf. It was far too short.",
+            "They are still knitting. You can hear the needles.",
+            "That clicking is not the ice. It is somebody caring.",
+        ],
+    },
+    Chapter {
+        title: "The Watchers", mascot: 700,
+        home: "At home in the bay that the stones look at.",
+        verse: [
+            "The stones look at everything once, very carefully.",
+            "They saw you drop the sandwich. They said nothing.",
+            "There is a key for every door on the island but one.",
+            "That one was never locked.",
+        ],
+    },
+    Chapter {
+        title: "Falling Up", mascot: 800,
+        home: "At home wherever it rains.",
+        verse: [
+            "Here the rain goes home at the end of the day.",
+            "It starts as a puddle and works its way up.",
+            "Those who know wear their umbrella on their feet.",
+            "If a drop passes you, wish it a good trip.",
+        ],
+    },
+    Chapter {
+        title: "Open Sky", mascot: 900,
+        home: "At home around the moon tree and below the stairs.",
+        verse: [
+            "Below the island there is no ground, only more evening.",
+            "The whales down there think that we are the stars.",
+            "We wave. After a week or so they wave back.",
+            "Some nights the line goes down and a cloud takes the bait.",
+        ],
+    },
+];
+
+/// All chapters one after the other: a chapter is `row / CHAPTER`.
+static LAKE: [Species; 1000] = {
+    let chapters: [&[Species; CHAPTER]; 10] =
+        [&FIRST, &reeds::FISH, &meadow::FISH, &grove::FISH, &campfire::FISH, &moon::FISH, &cold::FISH, &watchers::FISH, &rain::FISH, &sky::FISH];
+    let mut all = [FIRST[0]; 1000];
+    let mut row = 0;
+    while row < all.len() {
+        all[row] = chapters[row / CHAPTER][row % CHAPTER];
+        row += 1;
+    }
+    all
+};
+
+#[rustfmt::skip]
+const FIRST: [Species; CHAPTER] = [
     // Common
     f("Pond Minnow",         Tiny,    Plain,    [0x8FA3A0, 0xE4E8D8, 0x5C6E73], Common, AL, S|R, Any, 30, 90),
     f("Silver Roach",        Slim,    Scales,   [0x9FB2BF, 0xEAF0F0, 0xC8553D], Common, AL, AZ, Any, 100, 320),
@@ -205,7 +431,7 @@ static LAKE: &[Species] = &[
     f("Starry Sturgeon",     Armored, Glow,     [0x2C3564, 0x7D8CC9, 0xFFF3B0], Epic, NT, D, Clear, 800, 2400),
     f("Aurora Trout",        Long,    Glow,     [0x2F6F7E, 0xA4E8CF, 0xC98BF0], Epic, NT, D|S, Clear, 300, 850),
     f("Dragon Koi",          Fancy,   Scales,   [0xC62F2F, 0xF9D27A, 0x2A1A1E], Epic, DN|DK, R, Any, 400, 1100),
-    f("Tennis Ball Puffer",  Round,   Stripes,  [0xC9E24A, 0xF3F9C4, 0xFFFFFF], Epic, DY, S, Any, 60, 70),
+    f("Tennis Ball Puffer",  Puffer,  Stripes,  [0xC9E24A, 0xF3F9C4, 0xFFFFFF], Epic, DY, S, Any, 60, 70),
     f("Opal Pike",           Long,    Gradient, [0xBFE3E0, 0xFDF3FA, 0xE3A6D6], Epic, DN, R|D, Any, 500, 1300),
     f("Thunderback Catfish", Whisker, Glow,     [0x3A3F5E, 0x9AA5CF, 0xFFE95A], Epic, AL, D, Rain, 500, 1600),
     f("Royal Goldfish",      Fancy,   Scales,   [0xF7B52C, 0xFFF0B5, 0x7B3FA0], Epic, DY|DK, R|S, Any, 100, 350),
@@ -220,29 +446,3 @@ static LAKE: &[Species] = &[
     f("Rainmaker",           Armored, Glow,     [0x3C7FA8, 0xD3F1FA, 0x8FF0E4], Legendary, AL, AZ, Rain, 900, 2200),
     f("First Light",         Fancy,   Glow,     [0xFFD9A0, 0xFFFFFF, 0xFF9E7A], Legendary, DN, AZ, Clear, 500, 900),
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashSet;
-
-    #[test]
-    fn lake_has_100_distinct_valid_fish() {
-        assert_eq!(LAKE.len(), 100);
-        let names: HashSet<_> = LAKE.iter().map(|s| s.name).collect();
-        assert_eq!(names.len(), LAKE.len());
-        for s in LAKE {
-            assert!(s.min_mm < s.max_mm, "{} has an empty size range", s.name);
-            assert!(s.times != 0 && s.times <= time::ALL, "{}", s.name);
-            assert!(s.zones != 0 && s.zones <= zone::ALL, "{}", s.name);
-        }
-    }
-
-    #[test]
-    fn ids_resolve() {
-        assert_eq!(get(0).unwrap().name, "Pond Minnow");
-        assert_eq!(get(99).unwrap().name, "First Light");
-        assert!(get(100).is_none());
-        assert!(get(1000).is_none());
-    }
-}

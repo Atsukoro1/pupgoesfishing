@@ -228,6 +228,19 @@ const GLADES: [(f32, f32, f32); 15] = [
     (9.6, 47.0, 5.0), (8.0, 36.0, 4.0), (11.6, 26.0, 4.0), (41.0, 68.4, 3.0), (80.0, 58.0, 4.5),
     (73.6, 49.9, 5.5), (49.0, 6.8, 5.0), (81.5, 15.0, 4.0), (88.5, 25.5, 3.0), (20.0, 14.5, 4.0),
 ];
+/// The middle of the waters where the fish of a chapter are at home, in tiles.
+/// Every water belongs to the nearest one. Rain has no place of its own.
+pub const HOMES: [(u8, i32, i32); 13] = [
+    (0, 25, 24), // the lake: the quiet north-west
+    (1, 20, 35), (1, 34, 49), (1, 50, 46), // the boardwalk, the reeds beside the dock, and the dock
+    (2, 24, 44), // the shore below the willows, towards the sleeper
+    (3, 42, 52), // under the autumn trees west of the dock
+    (4, 59, 51), // the bay in front of the fire
+    (5, 48, 36), // over the moon
+    (6, 79, 33), (6, 73, 20), // by the bones and the crystals
+    (7, 71, 45), // where the watchers look
+    (9, 58, 29), (9, 52, 16), // around the moon tree, and below the stairs
+];
 const PATH_Y: i32 = 63;
 const DOCK_X: i32 = 47;
 
@@ -292,6 +305,12 @@ impl Map {
             return None;
         }
         self.tile_at(to.0, to.1).zone()
+    }
+
+    /// The chapter of the fish book whose fish like this water most.
+    pub fn home(x: i32, y: i32) -> u8 {
+        let far = |&&(_, tx, ty): &&(u8, i32, i32)| (tx * TILE + 8 - x).pow(2) + (ty * TILE + 8 - y).pow(2);
+        HOMES.iter().min_by_key(far).map_or(0, |h| h.0)
     }
 
     fn shape_terrain(&mut self) {
@@ -667,6 +686,32 @@ mod tests {
             }
         }
         assert!(spots.iter().all(|&n| n > 100), "shore, reeds, deep: {spots:?}");
+    }
+
+    #[test]
+    fn every_home_water_can_be_fished() {
+        let map = Map::lake();
+        let seen = reachable(&map);
+        let w = W * TILE / 4;
+        let mut tiles = std::collections::HashMap::new();
+        for ty in 0..H {
+            for tx in 0..W {
+                let (x, y) = (tx * TILE + 8, ty * TILE + 8);
+                let Some(zone) = map.tile(tx, ty).zone() else { continue };
+                let near = seen.iter().enumerate().any(|(i, s)| {
+                    *s && map.cast_zone((i as i32 % w * 4, i as i32 / w * 4), (x, y)).is_some()
+                });
+                if near {
+                    *tiles.entry(Map::home(x, y)).or_insert([0; 3])
+                        .get_mut(zone.trailing_zeros() as usize).unwrap() += 1;
+                }
+            }
+        }
+        for home in [0, 1, 2, 3, 4, 5, 6, 7, 9] {
+            let all = tiles.get(&home).copied().unwrap_or_default();
+            println!("chapter {home}: shore, reeds, deep {all:?}");
+            assert!(all.iter().sum::<i32>() >= 25, "chapter {home} has only {all:?} tiles");
+        }
     }
 
     #[test]

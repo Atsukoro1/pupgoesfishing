@@ -3,12 +3,15 @@
 
 import "./feel.js";
 import { catalog, face, fishPicture, pup, put, take, view } from "./wasm.js";
-import { $, EMOTES, RARITY, copy, cursor, el, fill, icon, length, number, raise, saved, setIcon, stars } from "./dom.js";
+import {
+  $, EMOTES, RARITY, ask, copy, cursor, el, fill, icon, length, liftToasts, lower, number, offer, printed, raise, saved, setIcon, stars, toast,
+} from "./dom.js";
 import * as net from "./net.js";
 import * as creator from "./creator.js";
 import * as book from "./book.js";
 import * as options from "./options.js";
 import * as sound from "./sound.js";
+import * as together from "./together.js";
 import * as toys from "./toys.js";
 import { plan } from "./voice.js";
 
@@ -18,12 +21,21 @@ const start = document.body.classList;
 
 const state = {
   me: 0, coins: 0, raining: false, playing: false,
-  line: false, bite: false, reel: false,
-  /** id: { name, voice, tag, label, bubble, saying } */
+  /** `alone`: the pup fishes by itself, because nobody answered its bites. */
+  line: false, bite: false, reel: false, alone: false,
+  /** id: { who, name, voice, tag, label, bubble, saying } */
   pups: new Map(),
-  muted: new Set(),
+  /** The `who` of pups that are not to be heard; `id` changes every visit. */
+  muted: new Set(saved.get("muted", [])),
+  /** What was caught while nobody was looking. */
   away: null,
+  /** How many messages came while the page was hidden. */
+  unread: 0,
 };
+
+const isMuted = (id) => state.muted.has(state.pups.get(id)?.who);
+/** Whether somebody plays with a finger, without keys to be told about. */
+const touch = matchMedia("(pointer: coarse)");
 
 for (const node of document.querySelectorAll("[data-icon]")) setIcon(node, node.dataset.icon);
 
@@ -31,22 +43,67 @@ for (const node of document.querySelectorAll("[data-icon]")) setIcon(node, node.
 
 let context;
 let image = null;
-let size = { w: 480, h: 270, scale: 2 };
+/** How many pictures of the screen pass before the next one is drawn. */
+let left = 0;
+/** `w` and `h` count pixels of the art, `dots` how many of the screen's pixels
+ *  one of them is wide, and `scale` how many of the page's. */
+let size = { w: 480, h: 270, scale: 2, dots: 2 };
 
 function fit() {
   const dpr = window.devicePixelRatio || 1;
   const [w, h] = [innerWidth * dpr, innerHeight * dpr];
   // Whole numbers only, so that every pixel of the art has the same size.
-  const scale = Math.max(1, Math.round(Math.max(w / 560, h / 320)));
-  size = { w: Math.ceil(w / scale), h: Math.ceil(h / scale), scale: scale / dpr };
+  const dots = Math.max(1, Math.round(Math.max(w / 560, h / 320)));
+  // An emptied canvas must not wait for its next picture.
+  left = 0;
+  // One more each way: the world moves by less than a pixel of the art.
+  size = { w: Math.ceil(w / dots) + 1, h: Math.ceil(h / dots) + 1, scale: dots / dpr, dots };
   world.width = size.w;
   world.height = size.h;
   world.style.width = `${size.w * size.scale}px`;
   world.style.height = `${size.h * size.scale}px`;
   context = world.getContext("2d", { alpha: false });
+  for (const { canvas } of walkers) stretch(canvas);
+  for (const p of state.pups.values()) p.wide = null;
   pup.resize(size.w, size.h);
   tags.style.setProperty("--tall", `${36 * size.scale}px`);
 }
+
+/** Moves a node to a place counted in pixels of the art, but always onto whole
+ *  pixels of the screen. It stays where it is until it is clearly off, or it
+ *  would tremble while the camera walks along with it. */
+function moveTo(it, x, y) {
+  const near = (old, want) => (Math.abs(old - want) < 0.7 ? old : Math.round(want));
+  const [left, top] = [near(it.left, x * size.dots), near(it.top, y * size.dots)];
+  if (left === it.left && top === it.top) return;
+  [it.left, it.top] = [left, top];
+  const page = size.scale / size.dots;
+  it.node.style.transform = `translate(${left * page}px, ${top * page}px)`;
+}
+
+const ground = { node: world, left: 0, top: 0 };
+
+/** Pictures of the pups that are walking, laid over the world. */
+const walkers = [];
+
+function stretch(canvas) {
+  canvas.style.width = `${canvas.width * size.scale}px`;
+  canvas.style.height = `${canvas.height * size.scale}px`;
+}
+
+function walker(n) {
+  if (!walkers[n]) {
+    const canvas = el("canvas", { width: catalog.walker[0], height: catalog.walker[1] });
+    stretch(canvas);
+    $("#walkers").append(canvas);
+    walkers[n] = { canvas, node: canvas, context: canvas.getContext("2d"), left: NaN, top: NaN };
+  }
+  return walkers[n];
+}
+
+/** Whether the picture as a whole is moving, and should do so smoothly. */
+let moving = false;
+let shift = [0, 0];
 
 function drawFrame(now) {
   const address = pup.frame(now);
@@ -56,6 +113,20 @@ function drawFrame(now) {
     image = new ImageData(view(address, size.w * size.h * 4), size.w, size.h);
   }
   context.putImageData(image, 0, 0);
+  const at = pup.places();
+  const [x, y, count] = new Float32Array(pup.memory.buffer, at, 3);
+  moving = count > 0 || x !== shift[0] || y !== shift[1];
+  shift = [x, y];
+  const places = new Float32Array(pup.memory.buffer, at + 12, count * 2).slice();
+  for (let n = 0; n < Math.max(count, walkers.length); n++) {
+    const it = walker(n);
+    if (it.canvas.hidden !== n >= count) it.canvas.hidden = n >= count;
+    if (n >= count) continue;
+    const { width, height } = it.canvas;
+    it.context.putImageData(new ImageData(view(pup.walker(n), width * height * 4), width, height), 0, 0);
+    moveTo(it, places[n * 2], places[n * 2 + 1]);
+  }
+  moveTo(ground, -x, -y);
   net.pump();
 }
 
@@ -66,11 +137,8 @@ function placeTags() {
     const p = state.pups.get(labels[n]);
     if (!p) continue;
     seen.add(labels[n]);
-    const x = Math.round(labels[n + 1] * size.scale);
-    const y = Math.round(labels[n + 2] * size.scale);
-    if (p.x === x && p.y === y) continue;
-    p.tag.style.transform = `translate(${x}px, ${y}px)`;
-    [p.x, p.y] = [x, y];
+    moveTo(p.at, labels[n + 1] / 256, labels[n + 2] / 256);
+    [p.x, p.y] = [p.at.left, p.at.top].map((v) => v * size.scale / size.dots);
   }
   let talking = false;
   for (const [id, p] of state.pups) {
@@ -78,8 +146,33 @@ function placeTags() {
     if (p.saying) spell(p);
     talking ||= !!p.saying;
   }
+  spreadNames();
   if (talking) stackBubbles();
+  if (state.bite || state.reel) placeCall();
+  if (together.isOpen()) together.place();
 }
+
+/** Names of pups that stand close together go below each other. */
+function spreadNames() {
+  const placed = [];
+  const seen = [...state.pups].filter(([, p]) => !p.tag.hidden);
+  // The player's own name keeps its place, then whoever stands higher.
+  seen.sort(([a, p], [b, q]) => (b === state.me) - (a === state.me) || p.y - q.y || a - b);
+  for (const [, p] of seen) {
+    p.wide ??= p.label.getBoundingClientRect();
+    const { width, height } = p.wide;
+    const line = height * 0.8;
+    let row = 0;
+    const covered = () => placed.some((o) => Math.abs(o.x - p.x) < (o.width + width) / 2 && Math.abs(o.y - p.y - row * line) < line * 0.95);
+    while (row < 6 && covered()) row++;
+    placed.push({ x: p.x, y: p.y + row * line, width });
+    if (p.row !== row) p.label.style.setProperty("--row", row);
+    p.row = row;
+  }
+}
+
+/** Where the menu is a column, or null. */
+let menuBox = null;
 
 /** Where pups sit close together, older bubbles make room for new ones. */
 function stackBubbles() {
@@ -89,16 +182,24 @@ function stackBubbles() {
     const { width, height } = p.saying.box;
     const inTheWay = (bottom) => placed.find((o) => Math.abs(o.x - p.x) < (o.width + width) / 2 + 4
       && bottom > o.bottom - o.height - 8 && bottom - height - 8 < o.bottom);
-    let bottom = p.y;
+    // The highest place where the whole bubble is still on the screen.
+    const highest = height + 36 * size.scale + 6;
+    let bottom = Math.max(p.y, highest);
     for (let o = inTheWay(bottom); o; o = inTheWay(bottom)) bottom = o.bottom - o.height - 8;
     placed.push({ x: p.x, bottom, width, height });
     if (p.saying.up !== p.y - bottom) p.bubble.style.setProperty("--up", `${p.y - bottom}px`);
     p.saying.up = p.y - bottom;
+    const half = width / 2 + 6;
+    // On a phone the round buttons hang down the right side.
+    const edge = menuBox && bottom - height < menuBox.bottom ? menuBox.left : innerWidth;
+    const over = Math.round(Math.max(0, half - p.x) - Math.max(0, p.x + half - edge));
+    if (p.saying.over !== over) p.bubble.style.setProperty("--over", `${over}px`);
+    p.saying.over = over;
   }
 }
 
 /** The mouse pointer shows what a click would do. */
-const CURSORS = ["default", cursor("paw"), cursor("float"), cursor("sit"), cursor("ball")];
+const CURSORS = ["default", cursor("paw"), cursor("float"), cursor("sit"), cursor("ball"), cursor("heart")];
 let mouse = null;
 let aimed = -1;
 
@@ -163,54 +264,126 @@ function showClock() {
 
 /** What the pup hears depends on where it stands. */
 setInterval(() => {
+  if (document.hidden) {
+    pup.idle(performance.now());
+    net.pump();
+  }
   sound.setMood({ warm: pup.surroundings(0), fire: pup.surroundings(1), whale: pup.surroundings(2) });
-  sound.setBoombox(toys.boombox((id) => state.muted.has(id)));
+  sound.setBoombox(toys.boombox((id) => !net.online() || isMuted(id)));
 }, 500);
 
 let broken = false;
 let lastInput = 0;
-let lastDrawn = 0;
-// How many milliseconds a frame takes to draw, and whether that is too long
-// for even 45 a second.
+// How many milliseconds a frame takes to draw.
 let effort = 0;
-let slow = false;
+// The time between two pictures of the screen, and the last such times.
+let beat = 1000 / 60;
+let lastBeat = 0;
+const beats = [];
+// Every how many pictures of the screen the game draws. Counting them is
+// always even; watching the time is not.
+let every = 1;
+
+/** Screens differ: 60, 75, 100, 144 or more pictures a second. */
+function feelBeat(now) {
+  beats.push(now - lastBeat);
+  lastBeat = now;
+  if (beats.length < 21) return;
+  const middle = beats.sort((a, b) => a - b)[10];
+  beats.length = 0;
+  if (middle > 2 && middle < 40) beat = middle;
+}
+
+function pace(now) {
+  // Half as many when nobody has touched anything for a while: the game is
+  // meant to stay open next to work.
+  const calm = now - lastInput > 60_000 && !state.bite && !state.reel;
+  // As many as the screen can show while the camera moves, as long as that is
+  // no hard work; otherwise about 60 are plenty.
+  const lively = (moving || state.bite || state.reel) && effort < beat * 0.45;
+  // The lake is dark behind an open window, which needs the time itself.
+  const covered = !state.bite && !state.reel && document.querySelector("dialog:modal");
+  const wanted = covered ? 50 : calm ? 33 : lively ? beat : 16;
+  // A computer that cannot keep up gets fewer, evenly, instead of hiccups. But
+  // hiccups are still better than less than 40 a second.
+  let least = Math.ceil((effort * (every > 1 ? 1.25 : 1.05)) / beat);
+  if (least * beat > 25 && effort < beat * (least - 1) * (every < least ? 1.3 : 1.1)) least -= 1;
+  return Math.max(1, Math.round(wanted / beat), least);
+}
 
 function loop(now) {
   if (broken) return;
   requestAnimationFrame(loop);
-  // Half as many frames when nobody has touched anything for a while: the
-  // game is meant to stay open next to work.
-  const calm = now - lastInput > 60_000 && !state.bite && !state.reel;
-  // Screens with more than 100 pictures a second get every second one: pixel
-  // art does not look any smoother, and the computer stays cool.
-  // A computer that is far too slow gets 30, evenly, instead of hiccups.
-  if (now - lastDrawn < (calm || slow ? 30 : 10)) return;
-  lastDrawn = now;
+  feelBeat(now);
+  if (--left > 0) return;
+  left = every = pace(now);
   const started = performance.now();
   try {
     drawFrame(now);
   } catch (error) {
     broken = true;
     net.stop();
-    $("#offline").hidden = false;
-    $("#offline").textContent = "The game stopped working. Please reload the page.";
+    tellOffline("The game stopped working. Please reload the page.");
     throw error;
   }
   placeTags();
   aim();
   showClock();
   effort += (performance.now() - started - effort) * 0.03;
-  slow = effort > (slow ? 18 : 22);
 }
 
 // --- events from the game --------------------------------------------------
 
-function addChat(name, message, kind = "") {
-  const log = $("#chatlog");
-  log.append(el(`li.${kind || "said"}`, {}, name && el("b", {}, name), ` ${message}`));
-  while (log.children.length > 60) log.firstChild.remove();
-  log.scrollTop = log.scrollHeight;
+const chatlog = $("#chatlog");
+const atEnd = () => chatlog.scrollHeight - chatlog.scrollTop - chatlog.clientHeight < 8;
+
+function toEnd() {
+  chatlog.scrollTop = chatlog.scrollHeight;
+  $("#newer").hidden = true;
 }
+
+function addChat(name, message, kind = "") {
+  // Whoever reads what was said before is not pulled away from it.
+  const follow = atEnd();
+  chatlog.append(el(`li.${kind || "said"}`, {}, name && el("b", {}, name), ` ${message}`));
+  while (chatlog.children.length > 200) chatlog.firstChild.remove();
+  if (follow) toEnd();
+  else $("#newer").hidden = false;
+}
+
+$("#newer").onclick = toEnd;
+chatlog.addEventListener("scroll", () => { if (atEnd()) $("#newer").hidden = true; });
+
+/** The title of the page tells what happened while it was hidden. */
+function showTitle() {
+  const news = !document.hidden ? ""
+    : state.turn ? "Your move! "
+      : together.waiting() ? `${together.waiting()} is waiting for you! `
+        : state.unread ? `(${state.unread}) `
+          : state.away?.fish ? `(${state.away.fish} fish) ` : "";
+  document.title = `${news}Pup goes fishing`;
+}
+
+const offline = $("#offline");
+
+/** Says above everything else that something is wrong; "" when it is over. */
+function tellOffline(text) {
+  if (offline.matches(":popover-open")) offline.hidePopover();
+  offline.textContent = text;
+  if (text) offline.showPopover();
+}
+
+// A window that opens would cover the messages, and nobody lets go of a
+// walking key in front of it.
+new MutationObserver((list) => {
+  const opened = list.map((it) => it.target).find((it) => it.matches("dialog:modal"));
+  if (!list.some((it) => it.target.matches("dialog[open]"))) return;
+  // The window itself gets the keyboard, or Space would press its first button.
+  if (opened && !opened.matches(".question") && !document.activeElement?.matches("input, textarea")) opened.focus({ preventScroll: true });
+  liftToasts();
+  tellOffline(offline.textContent);
+  releaseKeys();
+}).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"] });
 
 /** Shows a message over the pup, which babbles it letter by letter. */
 function speak(id, message) {
@@ -227,6 +400,8 @@ function speak(id, message) {
   const [said, rest] = [el("span"), el("span.unsaid", {}, message)];
   p.bubble.replaceChildren(said, rest);
   p.bubble.hidden = false;
+  const menu = $(".hang.right").getBoundingClientRect();
+  menuBox = menu.height > menu.width ? menu : null;
   p.saying = {
     box: p.bubble.getBoundingClientRect(),
     letters: [...message], times: spoken.times, shown: 0, said, rest, stop,
@@ -251,8 +426,10 @@ function spell(p) {
 
 /** Takes the bubble away and stops the voice. */
 function hush(p) {
-  p.saying?.stop?.();
+  const stop = p.saying?.stop;
   p.saying = null;
+  // Nobody hears pups that are out of sight, so there may be nothing to stop.
+  if (stop) stop();
   p.bubble.hidden = true;
 }
 
@@ -263,13 +440,26 @@ function showCatch(species, { shiny, badge, title }, ...line) {
     fishPicture(species), badge && el("em", {}, badge), el("h2.sign", {}, title), el("p", {}, line)));
 }
 
+/** Whether anybody is there to see it. */
+const AWAY_MS = 3 * 60_000;
+const nobodyThere = () => document.hidden || performance.now() - lastInput > AWAY_MS;
+
 function caughtCard(e) {
   const fish = catalog.fish[e.species];
+  const name = `${e.shiny ? "Shiny " : ""}${fish.name}`;
+  // The usual fish, and any fish while a window is open, make no fuss.
+  if (document.querySelector("dialog:modal") || !(e.first || e.record || e.shiny || fish.rarity >= 2)) {
+    raise(el("div.toast.small", {}, fishPicture(e.species), el("span", {}, name), e.first && el("em", {}, "New!"),
+      el("span.row", {}, icon("coin"), `+${e.coins}`)), 3);
+    return;
+  }
+  const { title, have, line } = book.chapterOf(e.species);
   showCatch(e.species, {
     shiny: e.shiny,
-    badge: e.first ? "New!" : e.record ? "Biggest yet!" : "",
-    title: `${e.shiny ? "Shiny " : ""}${fish.name}`,
+    badge: e.first ? `New! ${have} of 100` : e.record ? "Biggest yet!" : "",
+    title: name,
   }, stars(fish.rarity), length(e.size), el("span.row", {}, icon("coin"), `+${e.coins}`));
+  if (e.first && line) toast(`${title}: ${have} of 100. "${line}"`);
 }
 
 function onCaught(e) {
@@ -277,35 +467,82 @@ function onCaught(e) {
   if (!fish) return;
   const mine = e.id === state.me;
   if (mine) {
-    state.bite = state.reel = false;
-    book.record(e.entry);
+    Object.assign(state, { bite: false, reel: false, alone: e.alone ?? state.alone });
+    book.record(e.entry, e.first);
+    remindOfCode();
     showActions();
-    if (document.hidden) {
-      const away = state.away ?? { fish: 0, coins: 0, first: 0, best: e };
+    if (nobodyThere()) {
+      state.away ??= { fish: 0, coins: 0, fresh: [], best: e };
+      const away = state.away;
       away.fish += 1;
       away.coins += e.coins;
-      away.first += e.first ? 1 : 0;
+      if (e.first) away.fresh.push(e.species);
       if (fish.rarity > catalog.fish[away.best.species].rarity) away.best = e;
-      state.away = away;
-      document.title = `(${away.fish}) Pup goes fishing`;
-    } else {
-      caughtCard(e);
+      showTitle();
     }
+    if (!document.hidden) caughtCard(e);
+  } else if (isMuted(e.id)) {
+    return;
   }
   if (e.shiny || fish.rarity >= 3) {
     const who = mine ? "You" : state.pups.get(e.id)?.name ?? "Somebody";
-    addChat(who, `caught a ${e.shiny ? "shiny " : ""}${fish.name}! (${RARITY[fish.rarity]}, ${length(e.size)})`, "news");
+    addChat(who, `caught ${e.shiny ? "a shiny one: " : ""}"${fish.name}" (${RARITY[fish.rarity]}, ${length(e.size)})`, "news");
   }
 }
 
+/** Few people look for the recovery code before they need it. */
+function remindOfCode() {
+  if (book.caught() < 10 || saved.get("reminded", false) || nobodyThere() || document.querySelector("dialog:modal")) return;
+  saved.set("reminded", true);
+  offer("Ten kinds of fish already! Keep your recovery code, it brings your pup to other browsers.", "Copy it", () => copy(saved.get("code", "")));
+}
+
+/** The card that tells it: { away, end }, until the player goes on. */
+let told = null;
+
+/** Tells what the pup did in the meantime, until the player goes on. */
 function backAgain() {
   if (document.hidden) return;
-  document.title = "Pup goes fishing";
-  const away = state.away;
+  Object.assign(state, { unread: 0, turn: false });
+  showTitle();
+  const { away } = state;
   state.away = null;
   if (!away) return;
-  showCatch(away.best.species, { badge: "While you were away", title: `${away.fish} fish${away.first ? `, ${away.first} new` : ""}` },
-    `Best: ${catalog.fish[away.best.species].name}`, el("span.row", {}, icon("coin"), `+${number(away.coins)}`));
+  if (told) {
+    // Nobody has touched the last card, so this one tells it all.
+    const before = told.away;
+    told.end();
+    away.fish += before.fish;
+    away.coins += before.coins;
+    away.fresh.unshift(...before.fresh);
+    if (catalog.fish[before.best.species].rarity > catalog.fish[away.best.species].rarity) away.best = before.best;
+  }
+  if (away.fish === 1) return caughtCard(away.best);
+  const shown = away.fresh.slice(-6);
+  const card = raise(el("div.meanwhile", {},
+    el("h2.sign", {}, "While you were away"),
+    el("div.paper", {},
+      el("p.row.centre", {}, `${number(away.fish)} fish`, el("span.row", {}, icon("coin"), `+${number(away.coins)}`)),
+      shown.length > 0 && el("div.row.centre", {}, shown.map((id) => el("figure", {}, fishPicture(id), el("figcaption", {}, catalog.fish[id].name)))),
+      el("p.quiet", {}, away.fresh.length > shown.length ? `${away.fresh.length} of them are new in your book.`
+        : away.fresh.length ? "New in your book!" : `The best was "${catalog.fish[away.best.species].name}".`))), 0);
+  const since = performance.now();
+  const end = () => {
+    told = null;
+    lower(card);
+    for (const type of ["pointerdown", "keydown"]) removeEventListener(type, goOn, { capture: true });
+  };
+  const goOn = () => { if (performance.now() - since > 1500) end(); };
+  told = { away, end };
+  for (const type of ["pointerdown", "keydown"]) addEventListener(type, goOn, { capture: true });
+}
+
+/** The player touched something. */
+function awake() {
+  const now = performance.now();
+  const slept = now - lastInput > AWAY_MS;
+  lastInput = now;
+  if (slept) backAgain();
 }
 
 function onPlayer(e) {
@@ -314,12 +551,15 @@ function onPlayer(e) {
     const name = el("span.name");
     const said = el("span.bubble", { hidden: true });
     p = { tag: el("div.tag", { hidden: true }, said, name), label: name, bubble: said, saying: null, x: 0, y: 0 };
+    p.at = { node: p.tag, left: NaN, top: NaN };
     tags.append(p.tag);
     state.pups.set(e.id, p);
   }
+  p.who = e.who;
   p.name = e.name;
   p.voice = e.voice;
   p.label.textContent = e.name;
+  p.wide = null;
   p.tag.classList.toggle("me", e.me);
   if (e.me) {
     saved.set("name", e.name);
@@ -337,27 +577,35 @@ function forgetPups() {
     p.tag.remove();
   }
   state.pups.clear();
+  together.clear();
 }
 
 function onWelcome(e) {
   forgetPups();
-  net.joined();
-  spare = null;
-  Object.assign(state, { me: e.id, raining: e.raining, playing: true, line: false, bite: false, reel: false });
-  $("#offline").hidden = true;
+  const typed = net.joined();
+  lastTyped = "";
+  if (e.code || (typed && typed !== saved.get("code"))) options.forgetVoice();
+  Object.assign(state, { me: e.id, raining: e.raining, playing: true, line: false, bite: false, reel: false, alone: false });
+  if (typed && typed !== saved.get("code")) {
+    if (saved.get("code")) saved.set("before", KEPT.map((key) => saved.get(key)));
+    saved.set("code", typed);
+  }
+  tellOffline("");
   $("#starterror").textContent = "";
   creator.setOwned(e.owned);
   toys.start(e.id, e.owned);
   book.setLog(e.log);
   setCoins(e.coins);
+  // Before the first message, or the log has no size to scroll.
+  start.remove("starting");
   if (e.code) {
     // A new pup: wear what was made on the start screen.
     saved.set("code", e.code);
+    net.playAs(e.code);
     pup.edit_save();
     net.pump();
-    addChat("", "Welcome to the lake! Click the water to cast. Then fish along, or just let your pup do it while you work.", "news");
+    addChat("", `Welcome to the lake! ${touch.matches ? "Tap" : "Click"} the water to cast. Then fish along, or just let your pup do it while you work.`, "news");
   }
-  start.remove("starting");
   world.focus();
   showActions();
 }
@@ -381,11 +629,9 @@ const handlers = {
     net.stop();
     forgetPups();
     state.playing = false;
-    if (spare) putBack(spare);
-    spare = null;
     for (const d of document.querySelectorAll("dialog[open]")) d.close();
     start.add("starting");
-    $("#offline").hidden = true;
+    tellOffline("");
     showStart();
     $("#starterror").textContent = e.text;
   },
@@ -393,43 +639,68 @@ const handlers = {
     const p = state.pups.get(e.id);
     if (p) hush(p);
     p?.tag.remove();
+    together.forget(e.id);
     state.pups.delete(e.id);
     showPeople();
   },
-  notice: (e) => raise(el("div.toast", {}, e.text)),
+  notice: (e) => toast(e.text),
   sound: (e) => sound.play(e.name),
   line(e) {
-    Object.assign(state, { line: e.out, bite: false, reel: false });
+    Object.assign(state, { line: e.out, bite: false, reel: false, alone: false });
     showActions();
   },
   bite() {
     state.bite = true;
+    if (!state.alone) navigator.vibrate?.([30, 60, 30]);
     showActions();
+    if (!state.alone && document.querySelector("dialog:modal")) {
+      called = offer("Something bites!", "Reel it in", reelNow);
+    }
   },
-  biteover() {
-    state.bite = state.reel = false;
+  biteover(e) {
+    Object.assign(state, { bite: false, reel: false, alone: e.alone });
     showActions();
   },
   reel() {
-    state.bite = false;
-    state.reel = true;
+    Object.assign(state, { bite: false, reel: true, alone: false });
     showActions();
   },
   coins: (e) => setCoins(e.n),
   owned: (e) => (e.slot === toys.SLOT ? toys.addOwned(e.row) : creator.addOwned(e.slot, e.row)),
   chat(e) {
-    if (state.muted.has(e.id)) return;
+    if (isMuted(e.id)) return;
     addChat(state.pups.get(e.id)?.name ?? "Somebody", e.text);
     speak(e.id, e.text);
+    if (document.hidden) state.unread += 1;
+    showTitle();
   },
   toy(e) {
     const news = toys.onToy(e);
-    if (news === "rolled" && toys.isNear(e) && !state.muted.has(e.by)) {
+    if (news === "rolled" && toys.isNear(e) && !isMuted(e.by)) {
       const who = e.by === state.me ? "You" : state.pups.get(e.by)?.name ?? "Somebody";
       // Not before the dice have come to rest.
       setTimeout(() => addChat(who, `rolled ${e.faces[0]} and ${e.faces[1]}.`, "news"), 750);
     }
-    if (news === "turn" && document.hidden) document.title = "Your move! Pup goes fishing";
+    if (news === "turn" && document.hidden) state.turn = true;
+    showTitle();
+  },
+  pup: (e) => together.show(e.id),
+  offer(e) {
+    together.onOffer(e);
+    showTitle();
+  },
+  offerover(e) {
+    together.onOver(e);
+    showTitle();
+  },
+  /** The moment when paws or noses meet. */
+  deed(e) {
+    const [a, b] = [state.pups.get(e.a), state.pups.get(e.b)];
+    if (!a || !b || a.tag.hidden) return;
+    const mine = e.a === state.me || e.b === state.me;
+    sound.play(["highfive", "kiss", "hug", "boop", "pat", "dance"][e.deed], {
+      pan: Math.max(-0.7, Math.min(0.7, (a.x / innerWidth - 0.5) * 1.4)), level: mine ? 1 : 0.45,
+    });
   },
   toygone: (e) => toys.onGone(e.owner),
   toyopen: (e) => toys.show(e.owner),
@@ -443,34 +714,53 @@ net.listen(
   () => {
     if (!state.playing) {
       net.stop();
+      // The large button goes on with the typed code, not with a new pup.
+      retry = net.tried();
+      if (retry) $("#play").textContent = "Try again";
       $("#starterror").textContent = "The lake cannot be reached right now. Please try again.";
       $("#play").disabled = false;
       return;
     }
     forgetPups();
-    $("#offline").hidden = false;
+    Object.assign(state, { line: false, bite: false, reel: false, alone: false });
+    showActions();
+    tellOffline("Connection lost. Trying again...");
   },
 );
 
 // --- buttons ---------------------------------------------------------------
 
+/** The message in front of an open window that something bites. */
+let called = null;
+
+/** The three round buttons keep their places, whatever they do. */
 function showActions() {
   const act = $("#act");
   const now = state.bite || state.reel;
-  setIcon($("#act i"), now ? "reel" : "cast");
-  act.setAttribute("aria-label", state.reel ? "Now!" : state.bite ? "Reel in" : "Cast");
-  act.hidden = state.line && !now;
+  const wait = state.line && !now;
+  if (now) together.hide();
+  toys.reeling(state.reel);
+  if (!state.bite && called) called = void lower(called);
+  document.body.classList.toggle("hooked", now);
+  setIcon($("#act i"), wait && !state.alone ? "float" : now || state.alone ? "reel" : "cast");
+  const name = state.reel ? "Now!" : state.bite ? "Reel in" : wait ? "Fish along" : "Cast";
+  act.setAttribute("aria-label", name);
+  act.removeAttribute("title");
+  // While it matters what to do, the sign over the bar says it.
+  act.dataset.tip = now ? "" : wait && !state.alone ? "Your line is out" : `${name} (Space)`;
   act.classList.toggle("hot", now);
-  $("#pull").hidden = !state.line || now;
-  const hint = $("#hint");
-  hint.classList.toggle("calm", !now);
-  hint.textContent = state.reel
-    ? "Hit the green part three times!"
-    : state.bite
-      ? "Something bites!"
-      : state.line
-        ? "Your pup keeps fishing on its own."
-        : "";
+  act.classList.toggle("waits", wait && !state.alone);
+  $("#pull").classList.toggle("away", !wait);
+  $("#pull").disabled = !wait;
+  $("#hint").textContent = !wait ? "" : state.alone ? "Your pup fishes by itself, about one fish a minute." : "Waiting for a bite...";
+  const press = touch.matches ? "Tap" : "Space or click";
+  $("#call").textContent = state.reel ? `${press} on the green part, three times!` : state.bite ? `Something bites! ${press}!` : "";
+}
+
+/** The call to reel stands right above the bar. */
+function placeCall() {
+  const y = (pup.reel_top() - 22) * size.scale;
+  $("#call").style.bottom = `calc(${Math.round(innerHeight - y)}px / var(--zoom))`;
 }
 
 function act() {
@@ -478,12 +768,24 @@ function act() {
   net.pump();
 }
 
+function closeWindows() {
+  for (const d of document.querySelectorAll("dialog:modal")) d.close();
+}
+
+/** Out of any window, and start to reel. */
+function reelNow() {
+  closeWindows();
+  if (state.bite) act();
+}
+
 function run(name, ...values) {
   pup[name](...values);
   net.pump();
 }
 
-$("#act").onclick = act;
+// The bar moves on while a finger is lifted, so pressing counts.
+$("#act").addEventListener("pointerdown", (e) => e.button === 0 && act());
+$("#act").onclick = (e) => e.detail === 0 && act();
 $("#pull").onclick = () => run("pull_in");
 $("#sit").onclick = () => run("toggle_sit");
 
@@ -500,23 +802,50 @@ emotebar.append(...EMOTES.map(({ name, url }, n) => el("button", {
 }, el("img", { src: url, alt: "" }))));
 $("#emotes").onclick = () => showEmotes(emotebar.hidden);
 
+const say = $("#say");
+
 // A mouse click must not leave a button focused, or Space would press it.
-for (const place of ["#hud", "#toy"]) {
+for (const place of ["#hud", "#toy", "#meet"]) {
   $(place).addEventListener("mousedown", (e) => {
-    if (e.target.closest("button")) e.preventDefault();
+    if (!e.target.closest("button")) return;
+    e.preventDefault();
+    // Nor may the chat keep the keys, unless the button belongs to it.
+    if (!e.target.closest("#chat")) say.blur();
   });
 }
 
-const say = $("#say");
 $("#chat form").onsubmit = (e) => {
   e.preventDefault();
   if (say.value.trim()) {
+    if (!net.online()) return void toast("Not connected. Your message waits here.");
     pup.say(put(say.value));
     net.pump();
+    toEnd();
   }
+  // On a phone the keyboard stays for the next message.
+  const more = touch.matches && say.value.trim();
   say.value = "";
-  say.blur();
+  showSend();
+  if (!more) say.blur();
 };
+
+if (touch.matches) say.placeholder = "Say something";
+
+/** Phones have no Enter key that says "send". */
+function showSend() {
+  const ready = touch.matches && say.value.trim().length > 0;
+  $("#send").hidden = !ready;
+  $("#emotes").hidden = ready;
+}
+say.addEventListener("input", showSend);
+say.addEventListener("focus", () => { showEmotes(false); requestAnimationFrame(toEnd); });
+say.addEventListener("blur", () => requestAnimationFrame(toEnd));
+
+// The keyboard of a phone covers the lower part of the page.
+visualViewport?.addEventListener("resize", () => {
+  const covered = document.activeElement === say ? innerHeight - visualViewport.height - visualViewport.offsetTop : 0;
+  document.body.style.setProperty("--keyboard", `${Math.max(0, Math.round(covered))}px`);
+});
 
 function showSound() {
   setIcon($("#mute i"), sound.isOn() ? "horn" : "hush");
@@ -526,6 +855,7 @@ $("#mute").onclick = () => { sound.toggle(); showSound(); };
 showSound();
 
 const openOptions = () => options.open({ onSound: showSound, askCode });
+book.connect({ raining: () => state.raining, onNews: (news) => $('[data-open="book"]').classList.toggle("news", news) });
 const windows = { creator: openCreator, book: book.open, toys: toys.open, people: openPeople, options: openOptions };
 toys.connect((id) => state.pups.get(id)?.name ?? "Somebody");
 for (const button of document.querySelectorAll("[data-open]")) {
@@ -533,29 +863,58 @@ for (const button of document.querySelectorAll("[data-open]")) {
 }
 
 function openCreator() {
-  creator.open({ playing: true, name: state.pups.get(state.me)?.name ?? "" });
+  creator.open({ playing: true, name: state.pups.get(state.me)?.name ?? saved.get("name", "") });
 }
 
 function showPeople() {
   $("#online").textContent = state.pups.size;
+  $('[data-open="people"]').setAttribute("aria-label", `Pups here: ${state.pups.size}`);
   if ($("#people").open) fillPeople();
 }
 
+/** Mutes a pup, or listens to it again. */
+function mute(id) {
+  const p = state.pups.get(id);
+  if (!p) return;
+  if (!state.muted.delete(p.who)) {
+    state.muted.add(p.who);
+    hush(p);
+  }
+  saved.set("muted", [...state.muted]);
+}
+
+together.connect({
+  me: () => state.me,
+  name: (id) => state.pups.get(id)?.name,
+  isMuted,
+  mute,
+  at(id) {
+    const p = state.pups.get(id);
+    return p && !p.tag.hidden ? { x: p.x, y: p.y, tall: 36 * size.scale } : null;
+  },
+  focus: () => world.focus(),
+  closeWindows,
+});
+
 function fillPeople() {
   const cards = [...state.pups].map(([id, p]) => {
-    const muted = state.muted.has(id);
-    return el(muted ? "li.hushed" : "li", {}, face(id), el("span", {}, p.name),
+    const muted = isMuted(id);
+    return el(muted ? "li.hushed" : "li", {},
+      id === state.me ? face(id) : el("button.bare", { type: "button", title: `Go to ${p.name}`, onclick: () => goTo(id) }, face(id)),
+      el("span", {}, p.name),
       id === state.me ? el("small", {}, "you") : el("button.tool", {
-        type: "button", title: muted ? `Listen to ${p.name} again` : `Mute ${p.name}`,
-        onclick: () => {
-          if (muted) state.muted.delete(id); else state.muted.add(id);
-          if (!muted) hush(p);
-          fillPeople();
-        },
+        type: "button", title: muted ? `Listen to ${p.name} again` : `Mute ${p.name}`, "data-key": `mute ${id}`,
+        onclick: () => { mute(id); fillPeople(); },
       }, icon(muted ? "hush" : "horn")));
   });
   fill($("#people"), "Pups at the lake", el("ul.crowd.scroll", {}, cards),
-    el("p.quiet", {}, "Muting hides somebody's messages, voice and boombox, for you only."));
+    el("p.quiet", {}, "Press on a pup to say hello with a high five, a hug or a kiss. Muting hides messages, voice and boombox, for you only."));
+}
+
+function goTo(id) {
+  $("#people").close();
+  if (state.pups.get(id)?.tag.hidden) toast(`${state.pups.get(id).name} is somewhere else on the island. Take a walk!`);
+  else together.show(id);
 }
 
 function openPeople() {
@@ -567,12 +926,8 @@ function openPeople() {
 
 /** What belongs to one pup in this browser. */
 const KEPT = ["code", "name", "look"];
-/** The pup from before another recovery code was tried. */
-let spare = null;
 
-function putBack(values) {
-  KEPT.forEach((key, n) => saved.set(key, values[n]));
-}
+const putBack = (values) => KEPT.forEach((key, n) => saved.set(key, values[n]));
 
 function askNew() {
   const name = saved.get("name", "your pup");
@@ -582,27 +937,42 @@ function askNew() {
       el("button", { type: "button", onclick: () => copy(saved.get("code", "")) }, "Copy the code"),
       el("button.main", {
         type: "button",
-        onclick: () => { putBack([null, null, null]); $("#code").close(); showStart(); },
+        onclick: () => {
+          saved.set("before", KEPT.map((key) => saved.get(key)));
+          putBack([null, null, null]);
+          $("#code").close();
+          creator.undress();
+          showStart();
+        },
       }, "Start a new pup")));
   $("#code").showModal();
 }
 
+/** Kept until it brought a pup back, or a typo would mean typing it all again. */
+let lastTyped = "";
+
 function askCode() {
-  const input = el("input", { placeholder: "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", spellcheck: false, autocomplete: "off", "aria-label": "Recovery code" });
-  const had = saved.get("code");
+  const input = el("textarea", {
+    rows: 2, maxLength: 60, value: lastTyped, placeholder: "XXXX-XXXX-XXXX-\nXXXX-XXXX-XXXX", spellcheck: false, autocomplete: "off", autocapitalize: "characters", "aria-label": "Recovery code",
+    onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); form.requestSubmit(); } },
+  });
+  const join = (code) => {
+    for (const d of document.querySelectorAll("dialog[open]")) d.close();
+    net.stop();
+    net.connect("", code);
+  };
+  const [code, name] = saved.get("before", []);
   const form = el("form", {
     onsubmit: (e) => {
       e.preventDefault();
-      if (!input.value.trim()) return;
-      for (const d of document.querySelectorAll("dialog[open]")) d.close();
-      net.stop();
-      spare = KEPT.map((key) => saved.get(key));
-      saved.set("code", input.value.trim());
-      net.connect("");
+      const typed = input.value.replace(/\s+/g, "");
+      lastTyped = input.value;
+      if (typed) join(typed);
     },
   },
-    had && el("p", {}, "This browser already has a pup. Copy its code first in the options, or you will not get it back."),
-    input, el("div.row", {}, el("button.main", {}, "Bring my pup back")));
+    saved.get("code") && el("p", {}, "This browser already has a pup. Copy its code first in the options, or you will not get it back."),
+    input, el("div.row", {}, el("button.main", {}, "Bring my pup back"),
+      code && code !== saved.get("code") && el("button", { type: "button", onclick: () => join(code) }, `Back to ${name || "the last pup"}`)));
   fill($("#code"), "Recovery code", form);
   $("#code").showModal();
 }
@@ -611,14 +981,20 @@ function askCode() {
 
 const stage = creator.stage($("#startstage canvas"), true);
 
+/** The typed code that could not be tried because the lake was away. */
+let retry = "";
+
 function showStart() {
+  retry = "";
   const name = saved.get("name");
   const known = Boolean(saved.get("code"));
   $("#nameline").hidden = known;
   $("#startlook").hidden = known;
   $("#newpup").hidden = !known;
   $("#play").textContent = known && name ? `Go fishing as ${name}` : "Go fishing";
-  $("#play").disabled = false;
+  for (const button of $("#start").querySelectorAll("button")) button.disabled = false;
+  // Enter starts the game. A phone would only show its keyboard.
+  if (!touch.matches) $(known ? "#play" : "#name").focus({ preventScroll: true });
   const look = saved.get("look");
   if (!look || !creator.load(look)) pup.edit_dice();
   stage.run(() => start.contains("starting"));
@@ -633,7 +1009,7 @@ $("#join").onsubmit = (e) => {
   $("#play").disabled = true;
   $("#starterror").textContent = "";
   sound.unlock();
-  net.connect($("#name").value);
+  net.connect($("#name").value, retry);
 };
 
 // --- keys and mouse ----------------------------------------------------------
@@ -642,6 +1018,8 @@ const WALK = {
   KeyW: 1, ArrowUp: 1, KeyS: 2, ArrowDown: 2, KeyA: 4, ArrowLeft: 4, KeyD: 8, ArrowRight: 8,
 };
 const held = new Set();
+/** Keys that were held when a text field got the keyboard. */
+const stale = new Set();
 const sendKeys = () => pup.set_keys([...held].reduce((all, k) => all | WALK[k], 0));
 
 function releaseKeys() {
@@ -649,68 +1027,200 @@ function releaseKeys() {
   sendKeys();
 }
 
+/** Asks before a game against somebody is left by a stray key or click. */
+let asking = false;
+async function mayLeave(then) {
+  if (!toys.guard?.()) return then();
+  if (asking) return;
+  asking = true;
+  releaseKeys();
+  const go = await ask("Leave the game? The other pup is still playing.", "Leave", "Stay");
+  asking = false;
+  if (go) then();
+}
+
+/** Keys that open a window and close it again. */
+const WINDOW_KEYS = { KeyC: "creator", KeyB: "book", KeyP: "people", KeyT: "toys", KeyO: "options" };
+
+/** Closes a window as its X does. */
+const shut = (dialog) => (dialog.requestClose ? dialog.requestClose() : dialog.close());
+
 const SHORTCUTS = {
   Space: act,
   KeyR: () => run("pull_in"),
   KeyX: () => run("toggle_sit"),
-  KeyC: openCreator,
-  KeyB: () => book.open(),
-  KeyP: openPeople,
-  KeyT: () => toys.open(),
-  KeyO: openOptions,
+  KeyE: () => (together.isOpen() ? together.hide() : together.show(pup.neighbour())),
+  KeyY: () => together.reply(true),
+  KeyN: () => together.reply(false),
   KeyM: () => $("#mute").click(),
   Enter: () => say.focus(),
 };
 
 addEventListener("keydown", (e) => {
-  lastInput = performance.now();
+  awake();
+  // Only walking goes by where the keys are.
+  const key = printed(e);
   if (!state.playing || e.ctrlKey || e.metaKey || e.altKey) return;
+  const typing = e.target.matches("input:not([type=range]), textarea, select");
+  if (typing && e.repeat && stale.has(e.code)) return e.preventDefault();
   // The panel of a toy stays open next to the game.
-  if (document.querySelector("dialog:modal")) return;
-  const typing = e.target.matches("input, textarea, select");
+  const front = [...document.querySelectorAll("dialog:modal")].at(-1);
+  if (front) {
+    if (typing || e.repeat) return;
+    if (e.code === "Space" && state.bite) reelNow();
+    else if (key === "KeyY" && together.waiting()) {
+      closeWindows();
+      together.reply(true);
+    } else if (key === "KeyN" && together.waiting()) together.reply(false);
+    else if (WINDOW_KEYS[key] && !front.matches(".question, #code")) {
+      shut(front);
+      if (front.id !== WINDOW_KEYS[key] && !front.open) windows[WINDOW_KEYS[key]]();
+    } else return;
+    return e.preventDefault();
+  }
   if (e.code === "Escape") {
     showEmotes(false);
+    together.hide();
     toys.close();
     e.target.blur();
   }
   if (typing) return;
   if (WALK[e.code]) {
-    held.add(e.code);
-    sendKeys();
     e.preventDefault();
-    return;
+    if (held.has(e.code)) return;
+    return mayLeave(() => {
+      // The question may have taken longer than the key was held.
+      if (document.querySelector("dialog:modal") || asking) return;
+      held.add(e.code);
+      sendKeys();
+    });
   }
   // Space and Enter keep working on a button reached with Tab.
   if (e.repeat || (e.target.matches("button") && (e.code === "Space" || e.code === "Enter"))) return;
   const digit = /^(?:Digit|Numpad)([1-8])$/.exec(e.code);
-  if (digit) run("emote", digit[1] - 1);
-  else if (SHORTCUTS[e.code]) SHORTCUTS[e.code]();
+  if (digit && together.isOpen()) together.choose(digit[1] - 1);
+  else if (digit) run("emote", digit[1] - 1);
+  else if (WINDOW_KEYS[key]) windows[WINDOW_KEYS[key]]();
+  else if (SHORTCUTS[key]) SHORTCUTS[key]();
   else return;
   e.preventDefault();
 });
 addEventListener("keyup", (e) => {
+  stale.delete(e.code);
   if (held.delete(e.code)) sendKeys();
 });
 addEventListener("blur", releaseKeys);
 document.addEventListener("focusin", (e) => {
-  if (e.target.matches("input")) releaseKeys();
+  if (!e.target.matches("input, textarea")) return;
+  for (const code of held) stale.add(code);
+  releaseKeys();
 });
+
+/** A finger that opens or closes something would also press what lies there
+ *  when it is lifted. Such a click is eaten. */
+let eaten = false;
+function eatClick(e) {
+  eaten = true;
+  // Nor does it put the keyboard into a text field.
+  if (e.pointerType !== "mouse") e.preventDefault();
+}
+addEventListener("pointerdown", () => { eaten = false; }, { capture: true });
+for (const type of ["mousedown", "click"]) {
+  addEventListener(type, (e) => {
+    if (!eaten || !e.detail) return;
+    e.stopImmediatePropagation();
+    e.preventDefault();
+  }, { capture: true });
+}
+
+// A press beside a window closes it.
+addEventListener("pointerdown", (e) => {
+  if (!e.target.matches?.("dialog:modal") || e.target.matches(".question")) return;
+  const { left, right, top, bottom } = e.target.getBoundingClientRect();
+  if (e.clientX < left || e.clientX > right || e.clientY < top || e.clientY > bottom) {
+    eatClick(e);
+    shut(e.target);
+  }
+});
+
+const spot = (e) => [e.clientX / size.scale, e.clientY / size.scale];
+/** The finger or button that is held on the ground: { id, at, walks }. */
+let press = null;
+const HOLD_MS = 450;
 
 world.addEventListener("pointerdown", (e) => {
   if (!state.playing || e.button !== 0) return;
-  lastInput = performance.now();
-  say.blur();
+  eatClick(e);
   showEmotes(false);
-  run("click", Math.floor(e.clientX / size.scale), Math.floor(e.clientY / size.scale));
+  const wrote = document.activeElement === say;
+  document.activeElement?.blur();
+  // On a phone this only puts the keyboard away, and a click beside an open
+  // menu only closes it.
+  if (wrote && e.pointerType === "touch") return;
+  if (together.isOpen()) return together.hide();
+  const at = spot(e);
+  const what = pup.pointing(...at);
+  if (state.bite || state.reel || what === 2 || what >= 4) return run("click", ...at);
+  mayLeave(() => run("click", ...at));
+  if (what > 1) return;
+  // Held down, the pup keeps walking towards the finger.
+  const mine = { id: e.pointerId, at, walks: false };
+  press = mine;
+  setTimeout(() => {
+    if (press !== mine || asking) return;
+    mine.walks = true;
+    pup.steer(...mine.at);
+  }, HOLD_MS);
 });
 addEventListener("pointermove", (e) => {
-  lastInput = performance.now();
+  awake();
   const over = e.target === world && e.pointerType === "mouse";
-  mouse = over ? [Math.floor(e.clientX / size.scale), Math.floor(e.clientY / size.scale)] : null;
+  mouse = over ? spot(e) : null;
+  if (press?.id !== e.pointerId) return;
+  press.at = spot(e);
+  if (press.walks) pup.steer(...press.at);
 }, { passive: true });
+for (const type of ["pointerup", "pointercancel", "blur"]) {
+  addEventListener(type, (e) => {
+    if (!press || (e.pointerId ?? press.id) !== press.id) return;
+    if (press.walks) pup.rest();
+    press = null;
+  });
+}
+// The log lets clicks through to the world, but not the wheel.
+world.addEventListener("wheel", (e) => {
+  const { left, right, top, bottom } = chatlog.getBoundingClientRect();
+  if (e.clientX > left && e.clientX < right && e.clientY > top && e.clientY < bottom) chatlog.scrollBy(0, e.deltaY);
+}, { passive: true });
+addEventListener("pointerdown", awake, { capture: true });
 addEventListener("pointerdown", () => sound.unlock(), { capture: true });
+
+// Messages lie above an open window, but the browser gives a press on their
+// buttons to the window.
+addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || !document.querySelector("dialog:modal")) return;
+  const under = (it) => {
+    const { left, right, top, bottom } = it.getBoundingClientRect();
+    return e.clientX >= left && e.clientX <= right && e.clientY >= top && e.clientY <= bottom;
+  };
+  const note = [...document.querySelectorAll("#toasts .toast:has(button)")].find(under);
+  if (!note) return;
+  // Beside the button nothing happens, or the window under it would close.
+  e.stopImmediatePropagation();
+  eatClick(e);
+  [...note.querySelectorAll("button")].find(under)?.click();
+}, { capture: true });
 addEventListener("resize", fit);
-document.addEventListener("visibilitychange", backAgain);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    releaseKeys();
+    press = null;
+    pup.halt();
+    net.pump();
+  }
+  showTitle();
+  backAgain();
+});
 
 fit();
 showStart();

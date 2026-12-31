@@ -1,5 +1,6 @@
 // A colour picker made of big pixels: a square for strength and brightness, a
-// bar for the hue, a field for the exact number and ready colours.
+// bar for the hue, a field for the exact number and ready colours. It is a part
+// of the window it is used in, so it never lies over what is being coloured.
 
 import { el } from "./dom.js";
 
@@ -10,7 +11,7 @@ const READY = [
   0x3e8f6a, 0x5fc4cf, 0x3f74bd, 0x2c3a5a, 0x6a5bc0, 0xb478d8, 0xf29bb2, 0xe85d9b,
 ];
 
-const css = (rgb) => `#${rgb.toString(16).padStart(6, "0")}`;
+export const css = (rgb) => `#${rgb.toString(16).padStart(6, "0")}`;
 
 function toRgb(h, s, v) {
   const channel = (n) => {
@@ -30,53 +31,77 @@ function toHsv(rgb) {
 }
 
 let [h, s, v] = [0, 0, 0];
+let shown = -1;
 let choose = () => {};
+let done = () => {};
 
 const square = el("canvas.square", { width: W, height: H, tabIndex: 0, "aria-label": "Strength and brightness. Use the arrow keys." });
 const hue = el("input.hue", { type: "range", min: 0, max: 359, "aria-label": "Hue" });
-const code = el("input", { maxLength: 7, spellcheck: false, "aria-label": "Colour code" });
-const chip = el("i.chip");
+const code = el("input", { maxLength: 7, spellcheck: false, autocomplete: "off", "aria-label": "Colour code" });
 const mine = el("div.ready");
 const ready = el("div.ready");
-const box = el("div", { id: "picker", popover: "auto" },
-  square, hue, el("div.row", {}, chip, code),
-  el("small", {}, "On your pup"), mine, el("small", {}, "Ready colours"), ready);
+const more = el("button.more", { type: "button" });
+export const box = el("div", { id: "picker", role: "group", "aria-label": "Colour" },
+  square, hue,
+  el("div.colours", {}, el("small", {}, "On your pup"), mine, el("small", {}, "Ready colours"), ready),
+  el("div.row", {}, code, more, el("button.main", { type: "button", onclick: () => done() }, "OK")));
 
-function show(typing = false) {
-  const c = square.getContext("2d");
+/** The square for one hue, kept because dragging in it does not change the hue. */
+const back = el("canvas", { width: W, height: H });
+let backHue = -1;
+
+function paintBack() {
+  if (backHue === h) return;
+  backHue = h;
+  const c = back.getContext("2d");
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       c.fillStyle = css(toRgb(h, x / (W - 1), 1 - y / (H - 1)));
       c.fillRect(x, y, 1, 1);
     }
   }
+}
+
+function show() {
+  paintBack();
+  const c = square.getContext("2d");
+  c.drawImage(back, 0, 0);
   const [x, y] = [Math.round(s * (W - 1)), Math.round((1 - v) * (H - 1))];
   c.strokeStyle = v > 0.6 && s < 0.6 ? "#2E2A3F" : "#FFFDF4";
   c.lineWidth = 1;
   c.strokeRect(x - 0.5, y - 0.5, 2, 2);
   hue.value = Math.round(h * 360) % 360;
-  chip.style.background = css(toRgb(h, s, v));
-  if (!typing) code.value = css(toRgb(h, s, v));
+  if (document.activeElement !== code) code.value = css(shown);
+  for (const chip of box.querySelectorAll(".ready button")) chip.classList.toggle("here", chip.rgb === shown);
 }
 
-function set(next, typing) {
+function set(...next) {
   [h, s, v] = next;
-  show(typing);
-  choose(toRgb(h, s, v));
+  shown = toRgb(h, s, v);
+  show();
+  choose(shown);
 }
 
-function take(rgb) {
+/** Shows one exact colour. */
+export function match(rgb) {
+  if (rgb === shown) return;
+  shown = rgb;
   const next = toHsv(rgb);
   // Greys have no hue; keep the one the bar shows.
-  if (!next[1]) next[0] = h;
-  return next;
+  [h, s, v] = next[1] ? next : [h, 0, next[2]];
+  show();
+}
+
+function pick(rgb) {
+  match(rgb);
+  choose(rgb);
 }
 
 function point(e) {
   if (!(e.buttons & 1)) return;
   const r = square.getBoundingClientRect();
   const part = (at, from, long) => Math.min(1, Math.max(0, (at - from) / long));
-  set([h, part(e.clientX, r.left, r.width), 1 - part(e.clientY, r.top, r.height)]);
+  set(h, part(e.clientX, r.left, r.width), 1 - part(e.clientY, r.top, r.height));
 }
 
 square.onpointerdown = (e) => { square.setPointerCapture(e.pointerId); point(e); };
@@ -86,35 +111,37 @@ square.onkeydown = (e) => {
   if (!move) return;
   e.preventDefault();
   const keep = (n) => Math.min(1, Math.max(0, n));
-  set([h, keep(s + move[0]), keep(v + move[1])]);
+  set(h, keep(s + move[0]), keep(v + move[1]));
 };
-hue.oninput = () => set([hue.value / 360, s, v]);
+hue.oninput = () => set(hue.value / 360, s, v);
 code.oninput = () => {
   const found = /^#?([0-9a-f]{6})$/i.exec(code.value.trim());
-  if (found) set(take(parseInt(found[1], 16)), true);
+  if (found) pick(parseInt(found[1], 16));
 };
+code.onkeydown = (e) => {
+  if (e.key !== "Enter") return;
+  // Or it would also press the button that gets the keyboard back.
+  e.preventDefault();
+  done();
+};
+code.onblur = () => { code.value = css(shown); };
 
 const chips = (colors) => colors.map((rgb) => el("button", {
-  type: "button", title: css(rgb), "aria-label": css(rgb), style: `background:${css(rgb)}`,
-  onclick: () => set(take(rgb)),
+  type: "button", rgb, title: css(rgb), "aria-label": css(rgb), style: `background:${css(rgb)}`,
+  onclick: () => pick(rgb),
 }));
 
 ready.append(...chips(READY));
 
-/** Opens next to `anchor`; `onPick` gets every colour that is tried. */
-export function pickColor(anchor, now, used, onPick) {
-  choose = onPick;
-  [h, s, v] = take(now);
-  mine.replaceChildren(...chips(used.slice(0, 16)));
-  // Next to the button, because only the open window can be clicked.
-  anchor.parentNode.append(box);
-  box.showPopover();
-  show();
-  const zoom = Number(getComputedStyle(document.documentElement).getPropertyValue("--zoom")) || 1;
-  const at = anchor.getBoundingClientRect();
-  const { width, height } = box.getBoundingClientRect();
-  const left = Math.min(at.left, innerWidth - width - 12);
-  const top = at.bottom + 10 + height > innerHeight ? Math.max(12, innerHeight - height - 12) : at.bottom + 10;
-  box.style.left = `${Math.max(12, left) / zoom}px`;
-  box.style.top = `${top / zoom}px`;
+/** Starts with the colour `now`. `onPick` gets every colour that is tried and
+ *  `onDone` is called by the button; `extra` is one more button, if any:
+ *  its label and what it does. */
+export function pickColor({ now, used, extra, onPick, onDone }) {
+  [choose, done] = [onPick, onDone];
+  mine.replaceChildren(...chips(used.slice(0, 12)));
+  mine.scrollLeft = ready.scrollLeft = 0;
+  more.hidden = !extra;
+  if (extra) [more.textContent, more.onclick] = extra;
+  shown = -1;
+  match(now);
 }
