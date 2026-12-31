@@ -12,6 +12,7 @@ and pups keep fishing on their own while their people work.
 - Every pup has an isle of its own in the sky to build on: ground, walls,
   furniture, plants, lights and wonders. It can be open to everybody or only to
   guests with a key or a link, and friends with the building key build along.
+  Whoever the owner sends away stays away until invited again.
 - Coins from fish buy clothes, toys, things for the isle and more land. Only the pup itself and the first rod
   are free.
 - Toys can be put down anywhere: chess, four in a row, a boombox, a ball, dice.

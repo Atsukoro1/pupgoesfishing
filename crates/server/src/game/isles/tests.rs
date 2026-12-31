@@ -539,6 +539,53 @@ fn only_caught_fish_are_shown() {
         w.does(&ada, ClientMsg::Build(Edit::Change(Thing { fish, ..moved })));
     }
     assert_eq!(w.isle(isle).thing(placed.id).unwrap().fish, 8, "too long ago");
+    // Nor does doing many things at once give anybody a second one.
+    w.does(&rex, ClientMsg::Build(Edit::Change(moved)));
+    let further = Thing { x: moved.x + 9, ..moved };
+    w.does(&ada, ClientMsg::Build(Edit::Many(vec![Edit::Change(further), Edit::Put(Thing { id: 0, ..moved })])));
+    assert_eq!((w.isle(isle).things.len(), w.isle(isle).thing(placed.id)), (count + 1, Some(&further)));
+}
+
+#[test]
+fn many_things_go_and_come_back_at_once() {
+    let mut w = World::new();
+    let (mut rex, isle) = w.host("Rex");
+    let mut ada = w.guest("Ada", &rex, Trust::Visit);
+    let before = w.isle(isle).clone();
+    let gone = Edit::Many(before.things.iter().map(|t| Edit::Take(t.id)).chain([Edit::Take(60_000)]).collect());
+    let back = Edit::Many(before.things.iter().map(|t| Edit::Put(*t)).collect());
+    let count = before.things.len();
+    assert!(count > 3);
+    (rex.read(), ada.read());
+    for (edit, left) in [(gone, 0), (back, count)] {
+        w.does(&rex, ClientMsg::Build(edit));
+        assert_eq!(w.isle(isle).things.len(), left);
+        let news = rex.read();
+        assert!(matches!(&news[..], [ServerMsg::Built { edit: Edit::Many(done), .. }] if done.len() == count), "{news:?}");
+        assert_eq!(ada.read(), news);
+    }
+    assert_eq!(w.isle(isle).things, before.things);
+    // Only things can be many, and never too many.
+    for bad in [vec![Edit::Climate(2)], vec![Edit::Grow(2)], vec![], vec![Edit::Take(before.things[0].id); 76]] {
+        w.does(&rex, ClientMsg::Build(Edit::Many(bad)));
+        assert!(matches!(&rex.read()[..], [ServerMsg::NotBuilt(_)]));
+    }
+    assert_eq!(w.isle(isle).things, before.things);
+}
+
+#[test]
+fn the_light_does_not_flicker() {
+    let mut w = World::new();
+    let (mut rex, _) = w.host("Rex");
+    rex.read();
+    for n in 0..12 {
+        w.g.handle(rex.id, ClientMsg::Build(Edit::Climate(1 + n % 2)), w.now);
+    }
+    let built = rex.read().iter().filter(|m| matches!(m, ServerMsg::Built { .. })).count();
+    assert_eq!(built, 5);
+    w.now += 2_000;
+    w.does(&rex, ClientMsg::Build(Edit::Climate(0)));
+    assert!(matches!(&rex.read()[..], [ServerMsg::Built { .. }]));
 }
 
 #[test]

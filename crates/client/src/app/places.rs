@@ -34,11 +34,16 @@ pub(super) struct Passage {
 }
 
 impl App {
+    /// Goes somewhere else, as soon as the server knows what was built here.
     pub fn travel(&mut self, goal: Goal) {
         // Whatever is still on its way was meant for this place.
         self.build(false);
-        self.send_all_edits();
-        self.tell_server(ClientMsg::Travel(goal));
+        if self.send_all_edits() {
+            self.leaving = None;
+            self.tell_server(ClientMsg::Travel(goal));
+        } else {
+            self.leaving = Some(goal);
+        }
     }
 
     pub fn set_isle(&mut self, title: &str, open: bool) {

@@ -572,3 +572,77 @@ fn any_mess_ends_in_the_same_picture() {
         assert_same_picture(&mut game, &mut rng);
     }
 }
+
+/// Many small things in rows, all with their own number.
+fn crowded(count: i32) -> Isle {
+    let mut isle = bare(3);
+    let (x, y, w, _) = isle.area();
+    for n in 0..count {
+        let at = ((x + 2 + n % (w - 4)) * TILE + 8, (y + 2 + n / (w - 4)) * TILE + 8);
+        let thing = Thing { id: 0, item: row("Rock") as u8, look: 0, flip: false, x: at.0 as u16, y: at.1 as u16, fish: NO_FISH };
+        isle.apply(&Edit::Put(thing), &ALL).unwrap();
+    }
+    isle
+}
+
+#[test]
+fn nothing_is_lost_when_leaving() {
+    let mut game = Game::building(crowded(0));
+    game.app.building.history.next_to_send(game.now);
+    let mut wanted = game.isle.clone();
+    let edits: Vec<Edit> = crowded(90).things.into_iter().map(Edit::Put).collect();
+    edits.iter().for_each(|e| wanted.follow(e));
+    game.sent.clear();
+    assert!(game.app.commit(edits));
+    game.app.travel(Goal::Lake);
+    game.drain();
+    let gone = |game: &Game| game.sent.iter().position(|m| matches!(m, ClientMsg::Travel(_)));
+    assert!(game.sent.len() <= 40, "{} at once are too many", game.sent.len());
+    assert!(gone(&game).is_none(), "it left too early");
+    while gone(&game).is_none() && game.now < 20_000.0 {
+        let before = game.sent.len();
+        game.now += 16.0;
+        game.step();
+        assert!(game.sent.len() - before <= 10);
+    }
+    assert_eq!(gone(&game), Some(90), "the last thing it says is that it leaves");
+    assert_eq!(game.isle.things, wanted.things);
+    // With nothing left to tell, it goes at once.
+    game.sent.clear();
+    game.app.travel(Goal::Lake);
+    game.drain();
+    assert_eq!(gone(&game), Some(0));
+}
+
+#[test]
+fn a_large_sweep_is_one_step_and_few_messages() {
+    let full = crowded(160);
+    let mut game = Game::building(full.clone());
+    let ids: Vec<u16> = full.things.iter().map(|t| t.id).collect();
+    game.sent.clear();
+    assert!(game.app.commit(strokes::take_all(&ids).collect()));
+    game.app.travel(Goal::Lake);
+    game.drain();
+    assert_eq!(game.sent.len(), 4, "three edits, and then it leaves");
+    assert!(game.isle.things.is_empty());
+    game.run(400.0);
+    game.app.build(true);
+    // Somebody else takes a number that comes back with the next step.
+    let theirs = Thing { id: ids[3], x: 60 * 16, y: 45 * 16, ..full.things[3] };
+    game.other_builds(&Edit::Put(theirs));
+    game.app.build_undo();
+    game.settle();
+    let mut things = all_of(&game.isle).0;
+    assert_eq!(things.len(), 161);
+    things.retain(|t| (t.x, t.y) != (theirs.x, theirs.y));
+    let spots = |things: &[Thing]| {
+        let mut spots: Vec<_> = things.iter().map(|t| (t.y, t.x)).collect();
+        spots.sort();
+        spots
+    };
+    assert_eq!(spots(&things), spots(&full.things));
+    // It is still one step, and only the player's own things go again.
+    game.app.build_redo();
+    game.settle();
+    assert_eq!(game.isle.things.iter().map(|t| (t.x, t.y)).collect::<Vec<_>>(), [(theirs.x, theirs.y)]);
+}

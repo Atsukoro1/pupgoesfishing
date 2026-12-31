@@ -110,6 +110,8 @@ struct Session {
     chats: Bucket,
     steps: Bucket,
     edits: Bucket,
+    /// Changes of the light on an isle.
+    lights: Bucket,
 }
 
 impl Session {
@@ -309,6 +311,7 @@ impl Game {
             // delivers them together, and the pup must not be thrown back.
             steps: Bucket::new(proto::WALK_SPEED as f32 * 12.0, proto::WALK_SPEED as f32 * 1.3, now),
             edits: Bucket::new(40.0, 15.0, now),
+            lights: Bucket::new(5.0, 1.0, now),
         };
         self.players.insert(id, session);
         let welcome = ServerMsg::Welcome {

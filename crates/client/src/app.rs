@@ -18,7 +18,7 @@ use places::{Passage, Visit};
 use pup_shared::hold;
 use pup_shared::look::{Look, Slot};
 use pup_shared::map::{CAST_RANGE, H, TILE, W};
-use pup_shared::proto::{ClientMsg, Dir, LogEntry, Motion, Player, Pose, ServerMsg, VERSION, WALK_SPEED};
+use pup_shared::proto::{ClientMsg, Dir, Goal, LogEntry, Motion, Player, Pose, ServerMsg, VERSION, WALK_SPEED};
 use pup_shared::reel::{BAR, HITS_TO_LAND, MISSES_TO_LOSE, Reel, Step};
 use pup_shared::together::{CAGE, DEEDS, LEASH, in_reach};
 use pup_shared::toys::{Act, Board, EMPTY, NEAR, Outcome, Placed, State};
@@ -151,6 +151,8 @@ pub struct App {
     visit: Option<Visit>,
     /// The way to another place, while clouds close over the old one.
     passage: Option<Passage>,
+    /// Where the pup goes once everything it has built is sent.
+    leaving: Option<Goal>,
     /// How much of the picture clouds cover, from 0.0 to 1.0.
     clouds: f32,
     /// The camera goes to the pup at once, because it is somewhere else now.
@@ -252,6 +254,7 @@ impl App {
             who: None,
             visit: None,
             passage: None,
+            leaving: None,
             clouds: 0.0,
             arrived: false,
             building: Building::default(),
@@ -578,11 +581,14 @@ impl App {
         } else {
             if me {
                 self.who = Some(p.who);
-                self.sent = p.motion;
+                // A step from the last place may still be on its way, so the spot
+                // is told once more after a trip.
+                let arrived = std::mem::take(&mut self.arrived);
+                self.sent = Motion { x: p.motion.x ^ arrived as u16, ..p.motion };
                 let (x, y) = (p.motion.x as f32, p.motion.y as f32 - EYES);
                 // After a short loss of the connection the picture stays.
                 let far = (self.camera.0 - x).hypot(self.camera.1 - y) > 60.0 && !self.building.is_on();
-                if std::mem::take(&mut self.arrived) || far {
+                if arrived || far {
                     self.look_at(x, y);
                 }
             }
@@ -1101,17 +1107,20 @@ impl App {
             let m = a.player.motion;
             let sits = m.pose == Pose::Sit && part.is_none();
             let dir = part.as_ref().map_or(if Some(id) == self.me && self.tug.is_none() { m.dir } else { a.dir }, |p| p.0.dir);
-            Some(art_hold::End { x: a.x as i32 + shift.0, y: a.y as i32, lift: shift.1, sits, dir })
+            let seat = self.seat_of(a).filter(|_| part.is_none()).map_or(0, |s| s.0);
+            Some(art_hold::End { x: a.x as i32 + shift.0, y: a.y as i32, lift: shift.1 + seat, sits, dir })
         };
+        // The bars stand before the bed or the tub that the pup is in.
+        let front = |id: u32| self.actors.get(&id).and_then(|a| self.seat_of(a)).map_or(0, |s| s.1 + 1);
         let held = self.holds.iter().filter_map(|(id, h)| {
             let age = (self.now - h.since?) as i32;
             let shake = Some(*id) == self.me && self.now - self.rattled < 260.0;
             let by = end(h.by).zip(self.look_of(h.by).map(|look| art_hold::tint(&look)));
-            Some(HoldView { cage: h.kind == CAGE, held: end(*id)?, by, age, gone: 0, shake })
+            Some(HoldView { cage: h.kind == CAGE, held: end(*id)?, by, front: front(*id), age, gone: 0, shake })
         });
         let gone = self.lifted.iter().map(|&((x, y), since)| {
             let held = art_hold::End { x, y, lift: 0, sits: false, dir: Dir::Down };
-            HoldView { cage: true, held, by: None, age: i32::MAX, gone: (self.now - since) as i32 + 1, shake: false }
+            HoldView { cage: true, held, by: None, front: 0, age: i32::MAX, gone: (self.now - since) as i32 + 1, shake: false }
         });
         held.chain(gone).collect()
     }

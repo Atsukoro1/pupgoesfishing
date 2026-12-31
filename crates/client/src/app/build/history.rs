@@ -1,7 +1,7 @@
 //! What the player has built: edits that wait for the server's answer, and
 //! the steps that can be taken back.
 
-use pup_shared::isle::{Edit, Isle, No, Rules};
+use pup_shared::isle::{Edit, Isle, No, Rules, Thing};
 use std::collections::VecDeque;
 
 /// So many steps can be taken back.
@@ -38,6 +38,37 @@ pub struct History {
     /// How many edits may be sent now, and when that was worked out.
     budget: f64,
     counted: f64,
+}
+
+/// Things that have another number than planned. Some may be missing.
+fn renamed(planned: &Edit, done: &Edit) -> Vec<(u16, u16)> {
+    fn put(edit: &Edit) -> Vec<Thing> {
+        match edit {
+            Edit::Put(thing) => vec![*thing],
+            Edit::Many(edits) => edits.iter().flat_map(put).collect(),
+            _ => Vec::new(),
+        }
+    }
+    let mut done = put(done);
+    let mut pairs = Vec::new();
+    for a in put(planned) {
+        let same = |b: &Thing| Thing { id: a.id, ..*b } == a;
+        let found = done.iter().position(|b| *b == a).or_else(|| done.iter().position(same));
+        if let Some(n) = found {
+            pairs.push((a.id, done.remove(n).id));
+        }
+    }
+    pairs.retain(|(old, new)| old != new);
+    pairs
+}
+
+fn rename_in(edit: &mut Edit, old: u16, new: u16) {
+    match edit {
+        Edit::Put(t) | Edit::Change(t) if t.id == old => t.id = new,
+        Edit::Take(id) if *id == old => *id = new,
+        Edit::Many(edits) => edits.iter_mut().for_each(|edit| rename_in(edit, old, new)),
+        _ => {}
+    }
 }
 
 impl History {
@@ -119,27 +150,25 @@ impl History {
 
     /// The server has answered the oldest edit: it was done like this, or not
     /// at all. `isle` is what the server had before. Returns the old and the
-    /// new number of a thing that was put down with another one than planned.
-    pub fn answered(&mut self, isle: &Isle, done: Option<&Edit>) -> Option<(u16, u16)> {
-        let old = self.waiting.pop_front_if(|w| w.sent)?;
+    /// new numbers of things that were put down with others than planned.
+    pub fn answered(&mut self, isle: &Isle, done: Option<&Edit>) -> Vec<(u16, u16)> {
+        let Some(old) = self.waiting.pop_front_if(|w| w.sent) else { return Vec::new() };
         let of_it = |step: &Step| step.iter().any(|c| c.number == old.number);
         let step = self.past.iter_mut().chain(&mut self.future).find(|s| of_it(s));
         if let Some(step) = step {
             match done.and_then(|d| Some((d, isle.undo_of(d)?))) {
                 Some((done, undo)) => {
-                    let change = step.iter_mut().find(|c| c.number == old.number)?;
-                    (change.done, change.undo) = (done.clone(), undo);
+                    if let Some(change) = step.iter_mut().find(|c| c.number == old.number) {
+                        (change.done, change.undo) = (done.clone(), undo);
+                    }
                 }
                 None => step.retain(|c| c.number != old.number),
             }
         }
         self.drop_empty_steps();
-        let (Edit::Put(a), Some(Edit::Put(b))) = (&old.edit, done) else { return None };
-        if a.id == b.id {
-            return None;
-        }
-        self.rename(a.id, b.id);
-        Some((a.id, b.id))
+        let renamed = done.map_or_else(Vec::new, |done| renamed(&old.edit, done));
+        renamed.iter().for_each(|(old, new)| self.rename(*old, *new));
+        renamed
     }
 
     fn rename(&mut self, old: u16, new: u16) {
@@ -147,12 +176,13 @@ impl History {
         let edits = steps.flat_map(|c| [&mut c.done, &mut c.undo]);
         // What was sent already means another thing to the server.
         for edit in edits.chain(self.waiting.iter_mut().filter(|w| !w.sent).map(|w| &mut w.edit)) {
-            match edit {
-                Edit::Put(t) | Edit::Change(t) if t.id == old => t.id = new,
-                Edit::Take(id) if *id == old => *id = new,
-                _ => {}
-            }
+            rename_in(edit, old, new);
         }
+    }
+
+    /// How many edits the server has not been sent yet.
+    pub fn unsent(&self) -> usize {
+        self.waiting.iter().filter(|w| !w.sent).count()
     }
 
     fn drop_empty_steps(&mut self) {

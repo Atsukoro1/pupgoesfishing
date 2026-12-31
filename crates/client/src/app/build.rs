@@ -15,7 +15,7 @@ use history::History;
 use pup_shared::isle::{Edit, ISLE_SLOT, ITEMS, Isle, Make, NO_FISH, NO_WALL, No, Rules, Thing, shows_fish};
 use pup_shared::map::{Map, Object, Prop, TILE, hash};
 use pup_shared::proto::ClientMsg;
-use strokes::{Line, Paint, between, in_parts, tile_of};
+use strokes::{Line, Paint, between, in_parts, take_all, tile_of};
 
 /// A press that moves less than this, in pixels of the art, moves nothing.
 const TREMBLE: f32 = 3.0;
@@ -30,6 +30,8 @@ const MARGIN: f32 = 48.0;
 const SOUND_EVERY_MS: f64 = 90.0;
 /// The same refusal is told once in this time.
 const AGAIN_MS: f64 = 1200.0;
+/// The server takes so many edits more than are sent to it at once.
+const SPARE_EDITS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tool {
@@ -236,13 +238,21 @@ impl App {
         while let Some(edit) = self.building.history.next_to_send(self.now) {
             self.tell_server(ClientMsg::Build(edit));
         }
+        if let Some(goal) = self.leaving.take() {
+            self.travel(goal);
+        }
     }
 
-    /// Before the pup goes away.
-    pub(super) fn send_all_edits(&mut self) {
+    /// Before the pup goes away. False if there are still more edits than the
+    /// server takes at once.
+    pub(super) fn send_all_edits(&mut self) -> bool {
+        if self.mine().is_some() && self.building.history.unsent() > SPARE_EDITS {
+            return false;
+        }
         for edit in self.building.history.rest() {
             self.tell_server(ClientMsg::Build(edit));
         }
+        true
     }
 
     // --- strokes -----------------------------------------------------------------------
@@ -435,7 +445,7 @@ impl App {
             }
             Press::Put(thing) => vec![Edit::Put(*thing)],
             Press::Take(sweep) => {
-                sweep.things.iter().map(|id| Edit::Take(*id)).chain(in_parts(&sweep.walls, Edit::Walls)).collect()
+                take_all(&sweep.things).chain(in_parts(&sweep.walls, Edit::Walls)).collect()
             }
             Press::Door((x, y)) => vec![Edit::Door((*x).max(0) as u16, (*y).max(0) as u16)],
         }
@@ -577,7 +587,8 @@ impl App {
         match turned.flatten() {
             None => {}
             Some(Ok((isle, first))) => {
-                self.sound(match first {
+                let kind = if let Edit::Many(edits) = &first { edits.first() } else { None };
+                self.sound(match kind.unwrap_or(&first) {
                     Edit::Ground(_) | Edit::Climate(_) => "paint",
                     Edit::Take(_) => "take",
                     _ => "put",
@@ -615,12 +626,12 @@ impl App {
     fn answered(&mut self, mine: bool, done: Option<&Edit>) {
         let Some(visit) = &mut self.visit else { return };
         let b = &mut self.building;
-        let renamed = if mine { b.history.answered(&visit.real, done) } else { None };
+        let renamed = if mine { b.history.answered(&visit.real, done) } else { Vec::new() };
         if let Some(edit) = done {
             visit.real.follow(edit);
         }
         visit.planned = b.history.plan(&visit.real);
-        if let Some((old, new)) = renamed {
+        for (old, new) in renamed {
             b.picked = b.picked.map(|id| if id == old { new } else { id });
             if let Some(Press::Carry { thing, .. }) = &mut b.press
                 && thing.id == old
@@ -651,6 +662,7 @@ impl App {
     /// The pup is somewhere else, or the connection was lost.
     pub(super) fn forget_edits(&mut self, all: bool) {
         self.building.press = None;
+        self.leaving = None;
         if all {
             self.build(false);
             self.building.history = History::default();

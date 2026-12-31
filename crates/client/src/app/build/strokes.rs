@@ -1,6 +1,6 @@
 //! The tiles that a stroke covers: patches of ground, and lines of wall.
 
-use pup_shared::isle::{Edit, MAX_TILES};
+use pup_shared::isle::{Edit, MAX_MANY, MAX_TILES};
 use pup_shared::map::{H, TILE, W};
 use std::collections::HashSet;
 
@@ -21,6 +21,14 @@ pub fn between(a: (i32, i32), b: (i32, i32), step: i32) -> impl Iterator<Item = 
 /// Puts tiles into edits that are not too long for the server.
 pub fn in_parts(tiles: &[(u8, u8, u8)], make: fn(Vec<(u8, u8, u8)>) -> Edit) -> impl Iterator<Item = Edit> {
     tiles.chunks(MAX_TILES).map(move |part| make(part.to_vec()))
+}
+
+/// The same for things that are swept away.
+pub fn take_all(things: &[u16]) -> impl Iterator<Item = Edit> {
+    things.chunks(MAX_MANY).map(|part| match part {
+        [id] => Edit::Take(*id),
+        _ => Edit::Many(part.iter().map(|id| Edit::Take(*id)).collect()),
+    })
 }
 
 /// Ground that is being painted.

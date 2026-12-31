@@ -57,6 +57,8 @@ pub struct HoldView {
     pub held: art_hold::End,
     /// The other end of the leash, and its colours.
     pub by: Option<(art_hold::End, [u32; 3])>,
+    /// The front of a cage is drawn after everything up to this row.
+    pub front: i32,
     /// Milliseconds since it began; below 0 the cage still comes down.
     pub age: i32,
     /// Milliseconds since the cage was opened, 0 if it is closed.
@@ -119,7 +121,8 @@ impl Mover<'_> {
             Mover::Pup(p) => p.front,
             Mover::Toy(t) => t.y,
             Mover::Leash(h) => h.held.y.max(h.by.map_or(0, |b| b.0.y)) + 2,
-            Mover::Cage(h, front) => h.held.y + if *front { 4 } else { -4 },
+            Mover::Cage(h, true) => (h.held.y + 4).max(h.front),
+            Mover::Cage(h, false) => h.held.y - 4,
         }
     }
 }

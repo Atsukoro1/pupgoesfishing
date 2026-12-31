@@ -3,14 +3,14 @@
 
 use crate::chess::{CHESS_BYTES, Chess};
 use crate::hold::is_hold;
-use crate::isle::{Edit, MAX_TILES, Thing};
+use crate::isle::{Edit, MAX_MANY, MAX_TILES, Thing};
 use crate::look::{LOOK_BYTES, Look};
 use crate::together::DEEDS;
 use crate::toys::{self, Act, Board, FOUR_H, FOUR_W, Four, Outcome, Placed, State, TAPES, Table};
 use crate::voice::{VOICE_BYTES, Voice};
 
 /// Raise this whenever a message changes. Old clients are asked to reload.
-pub const VERSION: u8 = 6;
+pub const VERSION: u8 = 7;
 pub const MAX_NAME_CHARS: usize = 16;
 pub const MAX_CHAT_CHARS: usize = 160;
 /// Largest frame the server accepts from a browser.
@@ -328,6 +328,7 @@ impl Out {
             Edit::Door(x, y) => self.u8(5).u16(*x).u16(*y),
             Edit::Climate(n) => self.u8(6).u8(*n),
             Edit::Grow(n) => self.u8(7).u8(*n),
+            Edit::Many(edits) => self.u8(8).list(edits, |out, edit| out.edit(edit)),
         }
     }
     fn toy(self, toy: &Placed) -> Self {
@@ -471,7 +472,19 @@ impl In<'_> {
         Thing::read(&self.bytes::<{ Thing::BYTES }>()?)
     }
     fn edit(&mut self) -> Option<Edit> {
-        Some(match self.u8()? {
+        match self.u8()? {
+            8 => {
+                let single = |r: &mut Self| {
+                    let kind = r.u8()?;
+                    r.single_edit(kind)
+                };
+                self.list(single).filter(|edits| edits.len() <= MAX_MANY).map(Edit::Many)
+            }
+            kind => self.single_edit(kind),
+        }
+    }
+    fn single_edit(&mut self, kind: u8) -> Option<Edit> {
+        Some(match kind {
             0 => Edit::Ground(self.tiles()?),
             1 => Edit::Walls(self.tiles()?),
             2 => Edit::Put(self.thing()?),
@@ -813,6 +826,8 @@ mod tests {
             Edit::Door(700, 500),
             Edit::Climate(2),
             Edit::Grow(1),
+            Edit::Many(vec![Edit::Put(thing); MAX_MANY]),
+            Edit::Many(vec![Edit::Take(300), Edit::Change(thing)]),
         ]
     }
 

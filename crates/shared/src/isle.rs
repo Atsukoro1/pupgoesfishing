@@ -16,6 +16,8 @@ pub const LAND_SLOT: u8 = 7;
 pub const MAX_THINGS: usize = 400;
 /// The most tiles in one `Edit`, so that it fits into one message.
 pub const MAX_TILES: usize = 300;
+/// So many things can be put down, changed or taken away with one edit.
+pub const MAX_MANY: usize = 75;
 pub const MAX_TITLE_CHARS: usize = 24;
 /// A thing that shows no fish.
 pub const NO_FISH: u16 = u16::MAX;
@@ -265,6 +267,9 @@ pub enum Edit {
     Climate(u8),
     /// More land. Only the server says this, after it was paid for.
     Grow(u8),
+    /// Up to `MAX_MANY` things at once: only `Put`, `Change` and `Take`. What
+    /// cannot be done is left out.
+    Many(Vec<Edit>),
 }
 
 /// What the one who builds may use.
@@ -281,6 +286,22 @@ pub type No = &'static str;
 const OUTSIDE: No = "That is outside your isle.";
 const UNKNOWN: No = "That cannot be built.";
 const UNPAID: No = "That has to be bought first.";
+
+/// Carries out all that is in `Edit::Many`, and reports what was done.
+pub fn each_of(edits: &[Edit], mut apply: impl FnMut(&Edit) -> Result<Edit, No>) -> Result<Edit, No> {
+    let single = |e: &Edit| matches!(e, Edit::Put(_) | Edit::Change(_) | Edit::Take(_));
+    if edits.len() > MAX_MANY || !edits.iter().all(single) {
+        return Err(UNKNOWN);
+    }
+    let (mut done, mut why) = (Vec::new(), None);
+    for edit in edits {
+        match apply(edit) {
+            Ok(edit) => done.push(edit),
+            Err(no) => why = why.or(Some(no)),
+        }
+    }
+    if done.is_empty() { Err(why.unwrap_or(UNKNOWN)) } else { Ok(Edit::Many(done)) }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Isle {
@@ -499,6 +520,7 @@ impl Isle {
                 self.climate = *n;
                 Ok(edit.clone())
             }
+            Edit::Many(edits) => each_of(edits, |edit| self.apply(edit, rules)),
             Edit::Climate(_) | Edit::Grow(_) => Err(UNKNOWN),
         }
     }
@@ -597,6 +619,17 @@ impl Isle {
             Edit::Take(id) => Edit::Put(*self.thing(*id)?),
             Edit::Door(..) => Edit::Door(self.door.0, self.door.1),
             Edit::Climate(_) => Edit::Climate(self.climate),
+            Edit::Many(edits) => {
+                // Each one is taken back from the isle that it was done to.
+                let mut isle = self.clone();
+                let mut back = Vec::with_capacity(edits.len());
+                for edit in edits {
+                    back.push(isle.undo_of(edit)?);
+                    isle.follow(edit);
+                }
+                back.reverse();
+                Edit::Many(back)
+            }
             Edit::Grow(_) => return None,
         })
     }
@@ -810,7 +843,7 @@ mod tests {
                 let look = rng.below(ITEMS[row as usize].looks as u32) as u8;
                 Thing { id: rng.below(40) as u16, item: row, look, flip: rng.one_in(2), x: rng.range(384, 1150) as u16, y: rng.range(288, 860) as u16, fish: NO_FISH }
             };
-            let edit = match rng.below(7) {
+            let edit = match rng.below(8) {
                 0 => {
                     let code = rng.below(24) as u8;
                     Edit::Ground((0..20).map(|_| tile(&mut rng, code)).collect())
@@ -822,6 +855,12 @@ mod tests {
                 2 | 3 => Edit::Put(new(&mut rng)),
                 4 => Edit::Change(Thing { id: any.map_or(1, |t| t.id), ..new(&mut rng) }),
                 5 => Edit::Take(any.map_or(1, |t| t.id)),
+                6 => {
+                    let some = isle.things.iter().filter(|t| t.id % 3 == 0).take(MAX_MANY - 1);
+                    let mut many: Vec<_> = some.map(|t| Edit::Take(t.id)).collect();
+                    many.push(Edit::Put(new(&mut rng)));
+                    Edit::Many(many)
+                }
                 _ => Edit::Door(rng.range(400, 1100) as u16, rng.range(300, 800) as u16),
             };
             let mut trial = isle.clone();

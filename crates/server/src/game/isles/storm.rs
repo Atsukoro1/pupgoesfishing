@@ -279,7 +279,7 @@ impl Storm {
         let old = if things.is_empty() { None } else { Some(things[self.below(things.len())]) };
         let (tx, ty) = self.tile();
         let (x, y) = (tx as u16 * 16 + self.below(16) as u16, ty as u16 * 16 + self.below(16) as u16);
-        match self.below(10) {
+        match self.below(11) {
             0..=2 => {
                 let size = [1, 2, 6, 17][self.below(4)];
                 let codes = [Tile::Void, Tile::Moss, Tile::Shallow, Tile::Path, Tile::Deep].map(Tile::code);
@@ -304,6 +304,11 @@ impl Storm {
                 _ => Edit::Change(Thing { x, y, ..old }),
             }),
             8 => Edit::Door(x, y),
+            9 => {
+                let some = things.iter().filter(|t| t.id % 4 == 1).take(self.below(5) + 1);
+                let put = Thing { id: 0, item: 22, look: 1, flip: false, x, y, fish: NO_FISH };
+                Edit::Many(some.map(|t| Edit::Take(t.id)).chain([Edit::Put(put)]).collect())
+            }
             _ if self.below(2) == 0 => Edit::Climate(self.below(CLIMATES.len() + 1) as u8),
             _ => Edit::Grow(2),
         }
@@ -320,7 +325,8 @@ impl Storm {
         let near = |from: u16, to: u16, reach: i32| from as i32 + (to as i32 - from as i32).clamp(-reach, reach);
         let far = if self.below(9) == 0 { 60 } else { 30 };
         let (x, y) = if leads && self.below(4) > 0 {
-            (to.x as i32 + 34, to.y as i32 + self.below(41) as i32 - 20)
+            // Always the same way, or it would never get far.
+            (to.x as i32 + if n % 2 == 0 { 34 } else { -34 }, to.y as i32 + self.below(41) as i32 - 20)
         } else if others.is_empty() || self.below(3) == 0 {
             (to.x as i32 + self.below(41) as i32 - 20, to.y as i32 + self.below(41) as i32 - 20)
         } else {
@@ -352,6 +358,7 @@ impl Storm {
         let view = &self.pups[n].view;
         let held = view.holds.keys().min().copied();
         let leads = view.holds.values().any(|&(by, kind)| by == view.me && kind == LEASH);
+        let led = view.holds.get(&view.me).is_some_and(|&(_, kind)| kind == LEASH);
         let question = view.offers.iter().find(|(_, (to, _))| *to == view.me).map(|(from, (_, deed))| (*from, *deed));
         if let Some((from, deed)) = question
             && self.below(3) == 0
@@ -361,7 +368,9 @@ impl Storm {
         }
         match self.below(43) {
             0..=9 => self.step(n),
-            10..=22 if leads && self.below(4) > 0 => self.step(n),
+            10..=34 if leads && self.below(4) > 0 => self.step(n),
+            // Whoever is led mostly stays, so that the leash gets tight.
+            10..=34 if led && self.below(8) > 0 => ClientMsg::Emote(1),
             10..=19 if !build => ClientMsg::Travel(Goal::Isle(self.anybody())),
             10..=19 => ClientMsg::Build(self.random_edit(n)),
             20..=22 => match self.below(6) {

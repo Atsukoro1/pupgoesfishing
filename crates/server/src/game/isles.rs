@@ -3,7 +3,7 @@
 
 use super::travel::{INVITED_MS, nearest};
 use super::{Game, LAKE, Session, saved};
-use pup_shared::isle::{Edit, Isle, LAND_SLOT, ISLE_SLOT, MAX_TITLE_CHARS, NO_FISH, No, Rules, Thing};
+use pup_shared::isle::{Edit, Isle, LAND_SLOT, ISLE_SLOT, MAX_TITLE_CHARS, NO_FISH, No, Rules, Thing, each_of};
 use pup_shared::map::Map;
 use pup_shared::proto::{Friend, Host, Motion, Pose, ServerMsg, Trust, clean_text};
 use std::cmp::Reverse;
@@ -99,6 +99,28 @@ impl Home {
             Edit::Put(thing) if self.isle.thing(thing.id).is_none() => [None, before(thing)],
             _ => [None; 2],
         }
+    }
+
+    /// Does what somebody who has caught these fish wants.
+    fn apply(&mut self, edit: &Edit, caught: &dyn Fn(u16) -> bool) -> Result<Edit, No> {
+        if let Edit::Many(edits) = edit {
+            // One by one, so that every tank has only its own fish.
+            return each_of(edits, |edit| self.apply(edit, caught));
+        }
+        let known = self.known_fish(edit);
+        let old = match edit {
+            Edit::Change(Thing { id, .. }) | Edit::Take(id) => self.isle.thing(*id).copied(),
+            _ => None,
+        };
+        let rules = Rules {
+            owns: &|row| self.owned.contains(&row),
+            caught: &|fish| caught(fish) || known.contains(&Some(fish)),
+        };
+        let done = self.isle.apply(edit, &rules)?;
+        if let Some(old) = old.filter(|old| old.fish != NO_FISH) {
+            self.shown.insert(old.id, old.fish);
+        }
+        Ok(done)
     }
 
     pub fn stock(&self) -> ServerMsg {
@@ -242,19 +264,11 @@ impl Game {
         if !s.edits.take(1.0, now) {
             return Err("Not so fast! Your paws need a moment.");
         }
-        let known = home.known_fish(edit);
-        let old = match edit {
-            Edit::Change(Thing { id, .. }) | Edit::Take(id) => home.isle.thing(*id).copied(),
-            _ => None,
-        };
-        let rules = Rules {
-            owns: &|row| home.owned.contains(&row),
-            caught: &|fish| s.log.contains_key(&fish) || known.contains(&Some(fish)),
-        };
-        let done = home.isle.apply(edit, &rules)?;
-        if let Some(old) = old.filter(|old| old.fish != NO_FISH) {
-            home.shown.insert(old.id, old.fish);
+        // Everybody there has to paint the whole isle anew for this.
+        if matches!(edit, Edit::Climate(_)) && !s.lights.take(1.0, now) {
+            return Err("The light needs a moment to change.");
         }
+        let done = home.apply(edit, &|fish| s.log.contains_key(&fish))?;
         home.changed(s.place, now);
         Ok((s.place, done))
     }
