@@ -1,13 +1,20 @@
 //! The world. One task owns a `Game` and feeds it messages and ticks, so there
 //! are no locks. Time is always passed in, which lets tests skip hours.
+//!
+//! Pups are at the lake or on an isle. They only see and hear who is in the
+//! same place.
 
+mod hold;
+mod isles;
 mod together;
 mod toys;
+mod travel;
 
 use crate::db::{Account, Db};
 use axum::body::Bytes;
+use pup_shared::isle::{ISLE_SLOT, ITEMS, LAND_SLOT, LEVELS};
 use pup_shared::look::{self, Look, SLOTS};
-use pup_shared::map::{Map, hash};
+use pup_shared::map::hash;
 use pup_shared::proto::{
     self, ClientMsg, LogEntry, MAX_CHAT_CHARS, MAX_NAME_CHARS, Motion, Player, ServerMsg,
     clean_text,
@@ -76,6 +83,10 @@ enum LineState {
     Reeling { reel: Reel, swing_from: u64 },
 }
 
+/// The number of the place where everybody meets. Isles have the account of
+/// their owner.
+const LAKE: u32 = 0;
+
 struct Session {
     out: Sender<Bytes>,
     account: i64,
@@ -85,20 +96,32 @@ struct Session {
     coins: u32,
     owned: HashSet<(u8, u8)>,
     log: HashMap<u16, LogEntry>,
+    /// The lake, or the `who` of the pup whose isle it is.
+    place: u32,
+    /// Where the pup left the lake, while it is on an isle.
+    lake: Option<(u16, u16)>,
     motion: Motion,
     moved: bool,
     line: Option<Line>,
     frames: Bucket,
     actions: Bucket,
+    /// Travelling, and what the owner of an isle decides.
+    plans: Bucket,
     chats: Bucket,
     steps: Bucket,
+    edits: Bucket,
 }
 
 impl Session {
+    /// What others know the account by.
+    fn who(&self) -> u32 {
+        self.account as u32
+    }
+
     fn player(&self, id: u32) -> Player {
         Player {
             id,
-            who: self.account as u32,
+            who: self.who(),
             name: self.name.clone(),
             look: self.look,
             voice: self.voice,
@@ -109,7 +132,7 @@ impl Session {
 }
 
 pub struct Game {
-    map: Map,
+    places: isles::Places,
     db: Db,
     rng: Rng,
     players: HashMap<u32, Session>,
@@ -119,6 +142,14 @@ pub struct Game {
     offers: HashMap<u32, together::Offer>,
     /// Who should not ask whom until when.
     pauses: HashMap<(i64, i64), u64>,
+    /// Who was asked to come to whose isle, the owner, then the guest, and how
+    /// long that is good for. A visit may last longer.
+    invites: HashMap<(u32, u32), u64>,
+    /// When an owner's news reached a pup: the owner, the pup, and whether it
+    /// was an invitation or about a key.
+    told: HashMap<(u32, u32, isles::About), u64>,
+    /// Who is on a leash or in a cage.
+    holds: HashMap<u32, hold::Hold>,
     next_id: u32,
     raining: bool,
     /// Players whose connection cannot keep up; removed on the next tick.
@@ -139,13 +170,16 @@ fn saved(what: &str, result: rusqlite::Result<()>) {
 impl Game {
     pub fn new(db: Db, seed: u64, now: u64) -> Self {
         Game {
-            map: Map::lake(),
+            places: isles::Places::new(),
             db,
             rng: Rng::new(seed),
             players: HashMap::new(),
             toys: HashMap::new(),
             offers: HashMap::new(),
             pauses: HashMap::new(),
+            invites: HashMap::new(),
+            told: HashMap::new(),
+            holds: HashMap::new(),
             next_id: 1,
             raining: is_raining(now),
             lagging: Vec::new(),
@@ -164,9 +198,26 @@ impl Game {
         }
     }
 
+    /// Sends a message to everybody in the game.
     fn broadcast(&mut self, msg: &ServerMsg) {
+        self.tell_all(msg, |_| true);
+    }
+
+    /// Sends a message to everybody in a place.
+    fn tell(&mut self, place: u32, msg: &ServerMsg) {
+        self.tell_all(msg, |s| s.place == place);
+    }
+
+    /// Sends a message to everybody in the place where a player is.
+    fn tell_around(&mut self, id: u32, msg: &ServerMsg) {
+        if let Some(place) = self.players.get(&id).map(|s| s.place) {
+            self.tell(place, msg);
+        }
+    }
+
+    fn tell_all(&mut self, msg: &ServerMsg, whom: impl Fn(&Session) -> bool) {
         let bytes = Bytes::from(msg.encode());
-        for (id, s) in &self.players {
+        for (id, s) in self.players.iter().filter(|(_, s)| whom(s)) {
             if s.out.try_send(bytes.clone()).is_err() {
                 self.lagging.push(*id);
             }
@@ -175,6 +226,11 @@ impl Game {
 
     fn notice(&mut self, id: u32, text: &str) {
         self.send(id, &ServerMsg::Notice(text.into()));
+    }
+
+    /// Something that another pup did. A player who has muted it hears nothing.
+    fn notice_of(&mut self, id: u32, who: u32, text: String) {
+        self.send(id, &ServerMsg::NoticeOf { who, text });
     }
 
     /// Adds a player and returns their id, or the reason why they cannot play.
@@ -205,48 +261,32 @@ impl Game {
             (found.ok_or("Nobody has this recovery code. Please check it.")?, String::new())
         };
 
-        let elsewhere =
-            self.players.iter().find(|(_, s)| s.account == account.id).map(|(id, _)| *id);
-        if let Some(old) = elsewhere {
+        if let Some(old) = self.session_of(account.id as u32) {
             self.send(old, &ServerMsg::Refused("You opened the game somewhere else.".into()));
             // Its place is saved only now, after the account was read.
-            account.at = self.players.get(&old).map(|s| (s.motion.x, s.motion.y));
             self.leave(old, now);
+            account = self.db.load(code).map_err(failed)?.unwrap_or(account);
         }
 
         Ok(self.enter(out, account, new_code, now))
     }
 
-    /// New pups arrive next to each other, not on top of each other.
-    fn arrival(&mut self) -> (u16, u16) {
-        let (sx, sy) = self.map.spawn;
-        let mut best = ((sx, sy), 0);
-        for n in 0..40 {
-            // Further away the more pups there are.
-            let wide = 12 + n * 2;
-            let (dx, dy) = (self.rng.range(0, wide * 2) as i32 - wide as i32, self.rng.range(0, wide) as i32 - 8);
-            let steps = dx.abs().max(dy.abs()).max(1);
-            if !(0..=steps).all(|i| self.map.walkable(sx + dx * i / steps, sy + dy * i / steps)) {
-                continue;
-            }
-            let at = (sx + dx, sy + dy);
-            let others = self.players.values().map(|s| (s.motion.x as i32, s.motion.y as i32));
-            let room = others.map(|o| (o.0 - at.0).pow(2) + (o.1 - at.1).pow(2)).min().unwrap_or(i32::MAX);
-            if room > best.1 {
-                best = (at, room);
-            }
-            if room >= 26 * 26 {
-                break;
-            }
-        }
-        (best.0.0 as u16, best.0.1 as u16)
+    /// The player of an account, if it is in the game.
+    fn session_of(&self, who: u32) -> Option<u32> {
+        self.players.iter().find(|(_, s)| s.who() == who).map(|(id, _)| *id)
     }
 
     fn enter(&mut self, out: Sender<Bytes>, account: Account, code: String, now: u64) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        let place = account.at.filter(|&(x, y)| self.map.walkable(x as i32, y as i32));
-        let (x, y) = place.unwrap_or_else(|| self.arrival());
+        let who = account.id as u32;
+        // While its owner is in the game an isle is ready for guests.
+        self.open_home(who, now);
+        let stay = account.stay.filter(|stay| self.may_return(who, stay, now));
+        let place = stay.map_or(LAKE, |stay| stay.isle);
+        let at = stay.map(|stay| stay.at).or(account.at);
+        let at = at.filter(|&(x, y)| self.places.map(place).walkable(x as i32, y as i32));
+        let (x, y) = at.unwrap_or_else(|| self.arrival(place));
         let session = Session {
             out,
             account: account.id,
@@ -256,18 +296,20 @@ impl Game {
             coins: account.coins,
             owned: account.owned.iter().copied().collect(),
             log: account.log.iter().map(|e| (e.species, *e)).collect(),
+            place,
+            lake: account.at,
             motion: Motion { x, y, ..Motion::default() },
             moved: false,
             line: None,
             frames: Bucket::new(120.0, 40.0, now),
             actions: Bucket::new(10.0, 2.0, now),
+            plans: Bucket::new(20.0, 3.0, now),
             chats: Bucket::new(5.0, 0.5, now),
             // Enough for the steps of twelve seconds at once: a slow connection
             // delivers them together, and the pup must not be thrown back.
             steps: Bucket::new(proto::WALK_SPEED as f32 * 12.0, proto::WALK_SPEED as f32 * 1.3, now),
+            edits: Bucket::new(40.0, 15.0, now),
         };
-        let me = session.player(id);
-        let others: Vec<_> = self.players.iter().map(|(id, s)| s.player(*id)).collect();
         self.players.insert(id, session);
         let welcome = ServerMsg::Welcome {
             id,
@@ -279,27 +321,27 @@ impl Game {
             log: account.log,
         };
         self.send(id, &welcome);
-        for p in others {
-            self.send(id, &ServerMsg::Player(p));
+        self.arrive(id);
+        if account.stay.is_some() && place == LAKE {
+            self.notice(id, "The isle where you were is not open to you now, so you are back at the lake.");
         }
-        for toy in self.toys_out() {
-            self.send(id, &toy);
-        }
-        self.broadcast(&ServerMsg::Player(me));
         id
     }
 
     pub fn leave(&mut self, id: u32, now: u64) {
         if let Some(s) = self.players.remove(&id) {
+            self.forget_holds(id, s.place);
             self.forget_offers(id);
             self.rise(id);
             self.pack_toy(id);
-            saved("a position", self.db.save_exit(s.account, (s.motion.x, s.motion.y), now));
-            self.broadcast(&ServerMsg::Left(id));
+            self.save_place(&s, now);
+            self.tell(s.place, &ServerMsg::Left(id));
+            self.close_home(s.place, now);
+            self.close_home(s.who(), now);
         }
     }
 
-    /// Saves everyone's position before the server stops.
+    /// Saves everyone's position and every isle before the server stops.
     pub fn shut_down(&mut self, now: u64) {
         for id in self.players.keys().copied().collect::<Vec<_>>() {
             self.leave(id, now);
@@ -330,6 +372,19 @@ impl Game {
         if limited && !s.actions.take(1.0, now) {
             return;
         }
+        let plan = matches!(
+            msg,
+            ClientMsg::Travel(_)
+                | ClientMsg::SetIsle { .. }
+                | ClientMsg::Invite { .. }
+                | ClientMsg::SetTrust { .. }
+                | ClientMsg::NewLink
+                | ClientMsg::AskIsles
+        );
+        // Whoever makes plans waits for an answer.
+        if plan && !s.plans.take(1.0, now) {
+            return self.notice(id, "Not so fast! Try again in a moment.");
+        }
         match msg {
             ClientMsg::Hello { .. } => {}
             ClientMsg::Move(m) => self.on_move(id, m, now),
@@ -339,10 +394,10 @@ impl Game {
             ClientMsg::Tap { t_ms } => self.on_tap(id, t_ms, now),
             ClientMsg::Chat(text) => self.on_chat(id, &text, now),
             ClientMsg::Emote(emote) if emote < EMOTES => {
-                self.broadcast(&ServerMsg::Emote { id, emote });
+                self.tell_around(id, &ServerMsg::Emote { id, emote });
             }
             ClientMsg::Emote(_) => {}
-            ClientMsg::Buy { slot, row } => self.on_buy(id, slot, row),
+            ClientMsg::Buy { slot, row } => self.on_buy(id, slot, row, now),
             ClientMsg::SetLook(look) => self.on_set_look(id, look),
             ClientMsg::Rename(name) => self.on_rename(id, &name),
             ClientMsg::SetVoice(voice) => self.on_set_voice(id, voice),
@@ -351,25 +406,42 @@ impl Game {
             ClientMsg::UseToy { owner, act } => self.on_use_toy(id, owner, act),
             ClientMsg::Offer { to, deed } => self.on_offer(id, to, deed, now),
             ClientMsg::Answer { from, deed, yes } => self.on_answer(id, from, deed, yes, now),
+            ClientMsg::Travel(goal) => self.on_travel(id, goal, now),
+            ClientMsg::Build(edit) => self.on_build(id, &edit, now),
+            ClientMsg::SetIsle { title, open } => self.on_set_isle(id, &title, open, now),
+            ClientMsg::Invite { who } => self.on_invite(id, who, now),
+            ClientMsg::SetTrust { who, trust } => self.on_set_trust(id, who, trust, now),
+            ClientMsg::NewLink => self.on_new_link(id, now),
+            ClientMsg::AskIsles => self.tell_isles(id, now),
+            ClientMsg::Free(held) => self.on_free(id, held),
         }
     }
 
     fn on_move(&mut self, id: u32, to: Motion, now: u64) {
+        let Some(from) = self.players.get(&id).map(|s| s.motion) else { return };
+        if (to.x, to.y) != (from.x, from.y) {
+            if self.caged(id) {
+                return self.send(id, &ServerMsg::MoveBack(from));
+            }
+            if self.just_pulled(id, now) {
+                return;
+            }
+            if !self.leash_lets(id, (from.x as i32, from.y as i32), (to.x as i32, to.y as i32)) {
+                return self.send(id, &ServerMsg::Pulled(from));
+            }
+        }
         let Some(s) = self.players.get_mut(&id) else { return };
-        let from = s.motion;
         if (to.x, to.y) != (from.x, from.y) {
             let (dx, dy) = (to.x as f32 - from.x as f32, to.y as f32 - from.y as f32);
             let far = (dx * dx + dy * dy).sqrt();
-            let allowed =
-                far <= LONGEST_STEP && self.map.walkable(to.x as i32, to.y as i32) && s.steps.take(far, now);
+            let allowed = far <= LONGEST_STEP
+                && self.places.map(s.place).walkable(to.x as i32, to.y as i32)
+                && s.steps.take(far, now);
             if !allowed {
                 return self.send(id, &ServerMsg::MoveBack(from));
             }
             s.motion = to;
             s.moved = true;
-            if matches!(&s.line, Some(Line { state: LineState::Reeling { .. }, .. })) {
-                self.notice(id, "It got away!");
-            }
             self.pull_in(id);
             self.walked(id, to);
         } else if to != from {
@@ -381,7 +453,7 @@ impl Game {
     fn on_cast(&mut self, id: u32, at: (u16, u16), now: u64) {
         let Some(s) = self.players.get_mut(&id) else { return };
         let from = (s.motion.x as i32, s.motion.y as i32);
-        let Some(zone) = self.map.cast_zone(from, (at.0 as i32, at.1 as i32)) else {
+        let Some(zone) = self.places.map(s.place).cast_zone(from, (at.0 as i32, at.1 as i32)) else {
             return self.notice(id, "The line does not reach the water there.");
         };
         let until = now + secs(&mut self.rng, ACTIVE_BITE_SECS);
@@ -391,15 +463,24 @@ impl Game {
             _ => until,
         };
         s.line = Some(Line { at, zone, state: LineState::Waiting { until, idle: false }, missed: 0 });
-        self.broadcast(&ServerMsg::Bobber { id, at: Some(at) });
+        self.tell_around(id, &ServerMsg::Bobber { id, at: Some(at) });
     }
 
     fn pull_in(&mut self, id: u32) {
         if let Some(s) = self.players.get_mut(&id)
             && s.line.take().is_some()
         {
-            self.broadcast(&ServerMsg::Bobber { id, at: None });
+            self.tell_around(id, &ServerMsg::Bobber { id, at: None });
         }
+    }
+
+    /// The pup goes, or the water does, whatever hangs on the line.
+    fn lose_line(&mut self, id: u32) {
+        let line = self.players.get(&id).and_then(|s| s.line.as_ref());
+        if line.is_some_and(|l| matches!(l.state, LineState::Reeling { .. })) {
+            self.notice(id, "It got away!");
+        }
+        self.pull_in(id);
     }
 
     fn on_start_reel(&mut self, id: u32, now: u64) {
@@ -453,7 +534,7 @@ impl Game {
             zone: line.zone,
             time: rules::time_mask(rules::minute_of_day(now)),
             raining: self.raining,
-            home: Map::home(line.at.0 as i32, line.at.1 as i32),
+            home: self.places.map(s.place).home(line.at.0 as i32, line.at.1 as i32),
         };
         let known = |id: u16| s.log.contains_key(&id);
         let catch = quality.and_then(|q| rules::roll(&conditions, q, known, &mut self.rng));
@@ -473,7 +554,7 @@ impl Game {
         s.coins = s.coins.saturating_add(rules::value(&catch));
         let coins = s.coins;
         saved("a catch", self.db.save_catch(s.account, entry, coins));
-        self.broadcast(&ServerMsg::Caught {
+        self.tell_around(id, &ServerMsg::Caught {
             id,
             species: catch.species,
             size_mm: catch.size_mm,
@@ -491,16 +572,21 @@ impl Game {
         if !s.chats.take(1.0, now) {
             return self.notice(id, "You are writing too fast. Wait a moment.");
         }
-        self.broadcast(&ServerMsg::Chat { id, text });
+        self.tell_around(id, &ServerMsg::Chat { id, text });
     }
 
-    fn on_buy(&mut self, id: u32, slot: u8, row: u8) {
+    fn on_buy(&mut self, id: u32, slot: u8, row: u8, now: u64) {
         let Some(s) = self.players.get_mut(&id) else { return };
         let price = match slot {
             TOY_SLOT => TOYS.get(row as usize).map(|toy| toy.price),
+            ISLE_SLOT => ITEMS.get(row as usize).map(|item| item.price),
+            LAND_SLOT => LEVELS.get(row as usize).map(|level| level.price),
             _ => look::slot(slot).and_then(|slot| look::item(slot, row)).map(|item| item.price),
         };
         let Some(price) = price.filter(|p| *p > 0 && !s.owned.contains(&(slot, row))) else { return };
+        if slot == LAND_SLOT && row > 1 && !s.owned.contains(&(slot, row - 1)) {
+            return self.notice(id, "Your isle grows step by step. The next one comes first.");
+        }
         if s.coins < price {
             return self.notice(id, "You do not have enough coins for that yet.");
         }
@@ -510,6 +596,11 @@ impl Game {
         saved("a purchase", self.db.save_purchase(s.account, slot, row, coins));
         self.send(id, &ServerMsg::Coins(coins));
         self.send(id, &ServerMsg::Owned { slot, row });
+        match slot {
+            ISLE_SLOT => self.item_bought(id, row),
+            LAND_SLOT => self.land_bought(id, row, now),
+            _ => {}
+        }
     }
 
     /// The body is free to design, but clothes must be bought first. What is
@@ -537,7 +628,10 @@ impl Game {
         let name = clean_text(name, MAX_NAME_CHARS);
         let Some(s) = self.players.get_mut(&id) else { return };
         if !name.is_empty() {
-            s.name = name;
+            s.name = name.clone();
+            if let Some(home) = self.places.isles.get_mut(&s.who()) {
+                home.name = name;
+            }
             self.profile_changed(id);
         }
     }
@@ -546,7 +640,7 @@ impl Game {
         let Some(s) = self.players.get(&id) else { return };
         saved("a profile", self.db.save_profile(s.account, &s.name, &s.look, s.voice));
         let player = s.player(id);
-        self.broadcast(&ServerMsg::Player(player));
+        self.tell_around(id, &ServerMsg::Player(player));
     }
 
     pub fn tick(&mut self, now: u64) {
@@ -559,14 +653,16 @@ impl Game {
         self.tick_lines(now);
         self.tick_toys();
         self.tick_offers(now);
+        self.tick_isles(now);
+        self.tick_holds(now);
 
-        let moved: Vec<_> = self
-            .players
-            .iter_mut()
-            .filter_map(|(id, s)| std::mem::take(&mut s.moved).then_some((*id, s.motion)))
-            .collect();
-        if !moved.is_empty() {
-            self.broadcast(&ServerMsg::Moved(moved));
+        let mut moved: HashMap<u32, Vec<_>> = HashMap::new();
+        for (id, s) in self.players.iter_mut().filter(|(_, s)| s.moved) {
+            s.moved = false;
+            moved.entry(s.place).or_default().push((*id, s.motion));
+        }
+        for (place, pups) in moved {
+            self.tell(place, &ServerMsg::Moved(pups));
         }
 
         for id in std::mem::take(&mut self.lagging) {
@@ -611,6 +707,7 @@ fn secs(rng: &mut Rng, (lo, hi): (u32, u32)) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pup_shared::map::Map;
     use pup_shared::proto::{Dir, Pose, VERSION};
     use pup_shared::reel::Swing;
     use tokio::sync::mpsc::{Receiver, channel};
@@ -640,6 +737,14 @@ mod tests {
         Client { id, rx }
     }
 
+    /// The recovery code of a pup that is new in the game.
+    pub(super) fn code_of(c: &mut Client) -> String {
+        match c.read().into_iter().next() {
+            Some(ServerMsg::Welcome { code, .. }) => code,
+            other => panic!("expected a welcome, got {other:?}"),
+        }
+    }
+
     /// The newest news about a toy.
     pub(super) fn last_toy(c: &mut Client) -> pup_shared::toys::Placed {
         let toys = c.read().into_iter().filter_map(|m| if let ServerMsg::Toy(t) = m { Some(t) } else { None });
@@ -648,7 +753,7 @@ mod tests {
 
     /// Puts the player on the south dock and casts into the lake.
     fn go_fishing(g: &mut Game, c: &mut Client, now: u64) {
-        let (x, y) = dock_end(&g.map);
+        let (x, y) = dock_end(&g.places.lake);
         g.players.get_mut(&c.id).unwrap().motion = Motion { x, y, ..Motion::default() };
         g.handle(c.id, ClientMsg::Cast { x, y: y - 60 }, now);
         assert!(
@@ -688,10 +793,7 @@ mod tests {
     fn an_hour_away_fills_the_collection_and_survives_a_reconnect() {
         let mut g = game();
         let mut c = join(&mut g, "", "Rex", T0);
-        let code = match &c.read()[0] {
-            ServerMsg::Welcome { code, .. } => code.clone(),
-            other => panic!("expected a welcome, got {other:?}"),
-        };
+        let code = code_of(&mut c);
         go_fishing(&mut g, &mut c, T0);
         let end = T0 + 3_600_000;
         for now in (T0..end).step_by(TICK_MS as usize) {
@@ -803,7 +905,7 @@ mod tests {
         g.handle(c.id, ClientMsg::Move(step), T0 + 100);
         assert_eq!(g.players[&c.id].motion, step);
 
-        let (x, y) = dock_end(&g.map);
+        let (x, y) = dock_end(&g.places.lake);
         g.handle(c.id, ClientMsg::Move(Motion { x, y, ..step }), T0 + 200);
         assert_eq!(c.read(), [ServerMsg::MoveBack(step)], "teleporting must be refused");
 
@@ -871,14 +973,13 @@ mod tests {
         let mut g = game();
         let mut a = join(&mut g, "", "Rex", T0);
         let mut b = join(&mut g, "", "Bára", T0);
-        let msgs = a.read();
-        let ServerMsg::Welcome { code, .. } = &msgs[0] else { panic!() };
+        let code = code_of(&mut a);
         b.read();
         let voice = Voice { kind: 3, pitch: 10, speed: 90, melody: 0 };
         g.handle(a.id, ClientMsg::SetVoice(voice), T0);
         assert!(matches!(&b.read()[..], [ServerMsg::Player(p)] if p.voice == voice));
         g.leave(a.id, T0);
-        let a = join(&mut g, code, "", T0);
+        let a = join(&mut g, &code, "", T0);
         assert_eq!(g.players[&a.id].voice, voice);
     }
 
@@ -915,11 +1016,10 @@ mod tests {
     fn the_same_account_plays_only_once() {
         let mut g = game();
         let mut a = join(&mut g, "", "Rex", T0);
-        let msgs = a.read();
-        let ServerMsg::Welcome { code, .. } = &msgs[0] else { panic!() };
+        let code = code_of(&mut a);
         let there = Motion { x: g.players[&a.id].motion.x + 7, ..g.players[&a.id].motion };
         g.handle(a.id, ClientMsg::Move(there), T0 + 100);
-        let b = join(&mut g, code, "", T0 + 200);
+        let b = join(&mut g, &code, "", T0 + 200);
         assert!(matches!(a.read().as_slice(), [ServerMsg::Refused(_)]));
         assert_eq!(g.online(), 1);
         assert_eq!(g.players[&b.id].motion.x, there.x, "the pup goes on from where it was");

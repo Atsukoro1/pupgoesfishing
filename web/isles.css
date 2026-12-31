@@ -1,0 +1,163 @@
+/* --- the window of the isles --- */
+
+#isles { width: 880px; }
+#isles .inside { gap: 12px; padding: 18px 16px 12px; overflow: visible; }
+
+/* The way there: an isle adrift in its sky, and a ticket that takes one to it. */
+.voyage { position: relative; flex: none; display: flex; align-items: center; justify-content: flex-end; min-height: 160px; padding: 14px 22px 18px; overflow: hidden; }
+.voyage::after { content: ""; position: absolute; inset: 0; border-image: var(--field) 6 / 12px; pointer-events: none; }
+.voyage .sky { position: absolute; inset: 4px; overflow: hidden; background: #ffe3c0; }
+.sky canvas { position: absolute; }
+.sky canvas:first-child { left: 50%; top: 0; width: 960px; height: 168px; margin-left: -480px; }
+.sky canvas:last-child { left: 25%; top: 50%; translate: -50% -50%; animation: adrift 6s steps(6) infinite alternate; }
+@keyframes adrift { from { transform: translateY(-6px); } to { transform: translateY(6px); } }
+.ticket {
+  position: relative; z-index: 1; min-width: 340px; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 10px 18px 16px; text-align: center; border-image: var(--sheet) 6 fill / 12px;
+}
+.ticket .row { flex-wrap: nowrap; justify-content: center; }
+.ticket button { white-space: nowrap; }
+
+#isles .leaf { display: flex; flex-direction: column; min-height: 0; height: min(424px, calc(100dvh / var(--zoom) - 308px)); }
+#isles .panel { padding: 16px 10px 14px 18px; }
+#isles .panel > .scroll { flex: 1; min-height: 0; padding-right: 8px; overflow-x: hidden; scrollbar-gutter: stable; }
+#isles h3 { margin-bottom: 4px; }
+
+/* the own isle */
+
+.home { display: grid; grid-template: "naming lands" auto "gate lands" auto "linking linking" auto / minmax(0, 1fr) minmax(0, 1fr); gap: 6px 34px; align-content: start; }
+.home section { display: flex; flex-direction: column; min-width: 0; }
+.naming { grid-area: naming; } .gate { grid-area: gate; } .lands { grid-area: lands; } .linking { grid-area: linking; }
+.titleplate { display: flex; align-items: center; gap: 4px; min-height: 48px; padding: 6px 12px 10px 10px; border-image: var(--plate) 6 fill / 12px; cursor: text; }
+.titleplate input { flex: 1; min-height: 30px; padding: 2px 4px 4px; text-align: center; color: #fffbf0; caret-color: #fffbf0; border-image: none; background: #7b4752; box-shadow: inset 0 2px 0 0 #5a3040; }
+.titleplate input::placeholder { color: #ffe0b8; }
+.titleplate input:not([type="range"]):focus { filter: none; box-shadow: inset 0 2px 0 0 #5a3040, 0 2px 0 0 var(--sun); }
+.choices2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.choices2 .slot, .choices2 .slot:active:not(:disabled), .choices2 .slot[aria-pressed="true"] { flex-direction: row; justify-content: center; gap: 8px; min-height: 48px; padding: 6px 8px 8px; }
+.gate .quiet { margin-top: 6px; }
+
+/* The three sizes stand beside each other like isles in the sky. */
+.views { display: flex; gap: 8px; align-items: stretch; }
+.land { position: relative; display: flex; flex: 1 1 0; min-width: 0; flex-direction: column; align-items: center; padding: 6px 2px 8px; border-image: var(--slot) 6 fill / 12px; }
+.land .view { display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; height: 92px; width: 100%; overflow: hidden; }
+.land.here { border-image-source: var(--slot-on); }
+.land.later canvas { filter: saturate(0.35) opacity(0.75); }
+.land .price { position: absolute; right: -4px; top: -6px; }
+.land:last-child .price { right: 0; }
+.land small { line-height: 18px; }
+.land:not(.later) .price { display: none; }
+.growing { flex-wrap: nowrap; justify-content: space-between; margin-top: 8px; min-height: 44px; }
+.growing button { flex: none; white-space: nowrap; }
+
+.linkline { display: flex; align-items: center; gap: 8px; }
+.linkline .secret { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.linkline button { flex: none; white-space: nowrap; }
+
+/* pups and their keys */
+
+.legend { margin-bottom: 8px; max-width: none; line-height: 24px; }
+.legend .icon { vertical-align: -7px; margin-right: 6px; }
+.guests { display: flex; flex-direction: column; gap: 8px; }
+.guest { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto 118px; align-items: center; gap: 12px; padding: 4px 8px 6px; border-image: var(--slot) 6 fill / 12px; }
+.guest .face { display: grid; place-items: center; width: 56px; height: 56px; }
+.guest .face canvas { width: 56px; height: 56px; }
+.guest .who { display: flex; flex-direction: column; min-width: 0; }
+.guest strong, .hosts strong { font-size: 16px; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guest.away .face { opacity: 0.5; }
+.ring { display: flex; gap: 4px; }
+/* Most pups have no key. Only a key shines. */
+.ring button[aria-pressed="true"]:first-child { --over: var(--button-off); --down: var(--button-off); }
+.call { width: 118px; padding-left: 6px; padding-right: 6px; }
+
+/* isles to visit */
+
+.hosts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.hosts li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 6px 10px 8px 6px; border-image: var(--slot) 6 fill / 12px; }
+.hosts .about { display: flex; flex-direction: column; min-width: 0; }
+.hosts strong { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.hosts .about small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hosts .row { gap: 6px; flex-wrap: nowrap; }
+.empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; height: 100%; text-align: center; }
+.empty .sky { position: relative; width: 380px; max-width: 100%; height: 120px; overflow: hidden; }
+.empty .sky::after { content: ""; position: absolute; inset: 0; border-image: var(--field) 6 / 12px; }
+.empty .sky canvas:first-child { width: 380px; height: 120px; margin-left: -190px; }
+.empty .sky canvas:last-child { left: 50%; }
+
+/* --- arriving and being invited --- */
+
+.arrival { display: grid; justify-items: center; margin-top: 56px; animation: rise 0.3s steps(6); }
+.arrival .sign { font-size: 24px; margin: 0; }
+.arrival p { margin-top: -6px; padding: 9px 22px 11px; border-image: var(--sheet) 6 fill / 12px; }
+.ask.invited > canvas { margin: 0; width: auto; height: auto; }
+#meet .wide { width: 100%; margin-top: 8px; }
+/* A thin line in the log where the pup went somewhere else. */
+#chatlog .place { display: flex; align-items: center; gap: 10px; margin: 4px 0; color: #ffe0b8; }
+#chatlog .place::before, #chatlog .place::after { content: ""; flex: 1; height: 2px; background: #ffe0b8; opacity: 0.6; }
+#chatlog .place::before { flex: 0 0 16px; }
+#called { display: flex; margin-top: 6px; align-items: center; gap: 10px; padding: 7px 20px 11px 14px; border-image: var(--sheet) 6 fill / 12px; }
+
+/* --- a phone held upright --- */
+
+@media (max-width: 760px) and (min-height: 521px) {
+  #isles { width: 520px; max-width: calc(100vw - 4px); margin-bottom: 0; inset: calc(18px + var(--top)) 0 var(--bottom); }
+  #isles.board { padding: 30px 28px; }
+  #isles .inside { height: calc(100dvh - 84px - var(--top) - var(--bottom)); max-height: 800px; gap: 8px; padding: 14px 4px 2px; }
+  .voyage { min-height: 144px; padding: 12px 12px 16px; }
+  .ticket { min-width: 0; width: 178px; padding: 7px 6px 12px; gap: 6px; }
+  .ticket p { line-height: 18px; }
+  .ticket .row { flex-direction: column; gap: 4px; }
+  .ticket button.big { min-height: 44px; padding: 4px 12px 10px; font-size: 16px; }
+  #isles .leaf { flex: 1; height: auto; }
+  #isles .panel { padding: 10px 0 0 4px; }
+  #isles .panel > .scroll { padding: 4px 6px 4px 2px; }
+  .home { grid-template: "naming" "gate" "lands" "linking" / minmax(0, 1fr); gap: 16px; }
+  .choices2 .slot, .choices2 .slot:active:not(:disabled), .choices2 .slot[aria-pressed="true"] { padding-left: 2px; padding-right: 2px; gap: 5px; }
+  .views { gap: 5px; }
+  .growing { flex-direction: column; align-items: stretch; text-align: center; }
+  .sky canvas:last-child { left: 22%; }
+  .linkline { flex-wrap: wrap; }
+  .linkline .secret { flex: 1 1 100%; }
+  .linkline button { flex: 1; min-height: 44px; }
+  .guest { grid-template-columns: 48px minmax(0, 1fr) auto; gap: 4px 8px; padding: 4px 6px 8px; }
+  .guest .face, .guest .face canvas { width: 48px; height: 48px; }
+  .guest .who { grid-column: 2 / -1; }
+  .guest .ring { grid-column: 1 / span 2; }
+  .guest .call { width: 116px; min-height: 44px; }
+  .hosts { grid-template-columns: minmax(0, 1fr); }
+  .hosts button { min-height: 44px; }
+  .empty .sky { height: 100px; }
+  .arrival { margin-top: 70px; }
+  .arrival .sign { max-width: calc(100vw - 100px); font-size: 16px; white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* --- a phone on its side --- */
+
+@media (max-height: 520px) {
+  #isles { width: 900px; max-width: calc(100vw - 4px - var(--left) - var(--right)); inset: 0; }
+  #isles .sign { display: none; }
+  #isles.board { padding: 28px; }
+  #isles .inside { display: grid; grid-template: "voyage panel" auto "tabs panel" minmax(0, 1fr) / 212px minmax(0, 1fr); gap: 6px 12px; height: calc(100dvh - 60px); max-height: none; padding: 4px 4px 0 6px; }
+  .voyage { grid-area: voyage; align-items: flex-end; min-height: 176px; padding: 10px 10px 14px; }
+  .sky canvas:last-child { left: 50%; top: 48px; }
+  .ticket { width: 100%; min-width: 0; gap: 4px; padding: 5px 4px 9px; }
+  .ticket p { line-height: 18px; }
+  .ticket .row { flex-wrap: wrap; gap: 4px; }
+  .ticket:not(:has(button[hidden])) p { display: none; }
+  .ticket button.big { min-height: 44px; padding: 3px 10px 9px; font-size: 16px; }
+  #isles .leaf { display: contents; }
+  #isles .tabs { grid-area: tabs; }
+  #isles .tabs button { flex-basis: 48px; }
+  #isles .panel { grid-area: panel; }
+  .home { grid-template: "naming" "gate" "lands" "linking" / minmax(0, 1fr); }
+  .growing button, .linkline button, .hosts button, .guest .call { min-height: 44px; }
+  .guest { grid-template-columns: 48px minmax(0, 1fr) auto auto; gap: 8px; }
+  .guest .face, .guest .face canvas { width: 48px; height: 48px; }
+  .guest .call { width: 106px; }
+  .hosts { grid-template-columns: minmax(0, 1fr); }
+  .arrival { margin-top: 30px; }
+  .ask.invited > canvas { display: none; }
+}
+@media (max-height: 520px) and (max-width: 760px) {
+  .guest { grid-template-columns: 48px minmax(0, 1fr) auto; }
+  .guest .ring { grid-column: 1 / span 2; }
+}

@@ -1,0 +1,157 @@
+/* --- the workbench ---
+   It stands at the lower edge of the screen from side to side. build.js tells
+   how high it is (--bench), so that the messages lie above it. */
+
+#workbench { position: fixed; z-index: 1; left: 0; right: 0; bottom: 0; zoom: var(--zoom); }
+.planks {
+  position: relative; display: flex; justify-content: center; gap: 18px; padding: 20px calc(18px + var(--right)) calc(12px + var(--bottom)) calc(18px + var(--left));
+  background: var(--planks-edge) 0 0 / 160px 16px repeat-x, var(--planks) 0 16px / 320px 96px;
+}
+.planks button { white-space: nowrap; }
+
+/* The paper with everything there is to build with. */
+.drawers { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; max-width: 1240px; }
+#workbench .tabs { margin-top: -36px; }
+.drawer {
+  display: grid; grid-template: "large things" 92px "large counter" 56px / 148px minmax(0, 1fr); gap: 2px 10px;
+  padding: 10px 12px 10px 8px; border-image: var(--sheet) 6 fill / 12px;
+}
+.large, .drawer > .icon { grid-area: large; align-self: center; justify-self: center; width: 120px; height: 120px; }
+.drawer > .icon { width: 72px; height: 72px; }
+#workbench:not([data-shows="nothing"]) .drawer > .icon, #workbench[data-shows="nothing"] .large { display: none; }
+.drawer > .rail { grid-area: things; }
+.counter { grid-area: counter; display: flex; align-items: center; gap: 12px; min-width: 0; padding-left: 4px; }
+.counter .naming { flex: 0 1 auto; display: flex; flex-direction: column; min-width: 150px; max-width: 400px; }
+[data-shows="nothing"] .naming { max-width: none; }
+.counter strong { font-size: 16px; line-height: 20px; white-space: nowrap; }
+.counter small { line-height: 20px; }
+.counter .rail { flex: 1 1 0; }
+.counter .acts { flex: none; display: flex; gap: 6px; }
+.fishy { padding-left: 8px; }
+.fishy canvas { width: 50px; height: 30px; margin: -4px 0; }
+
+.rail { position: relative; min-width: 0; }
+.along { display: flex; align-items: center; gap: 6px; height: 100%; padding: 4px; overflow: auto hidden; scrollbar-width: none; touch-action: pan-x; overscroll-behavior: contain; }
+.along::-webkit-scrollbar { display: none; }
+.rail .goes { position: absolute; top: 50%; width: 20px; height: 36px; margin-top: -18px; background-size: 24px; background-color: var(--cream); pointer-events: none; }
+.rail .goes:nth-of-type(1) { left: -4px; } .rail .goes:nth-of-type(2) { right: -4px; }
+.rail:not(.before) .goes:nth-of-type(1), .rail:not(.after) .goes:nth-of-type(2) { display: none; }
+
+.along .slot, .along .slot:active:not(:disabled), .along .slot[aria-pressed="true"] { flex: none; justify-content: center; padding: 0; }
+.things .slot { width: 88px; height: 84px; }
+.things .slot canvas { width: 80px; height: 80px; margin: -4px 0; }
+.things .slot:hover canvas { transform: translateY(-2px); }
+.things .price { position: absolute; right: -4px; top: -4px; z-index: 1; }
+.things .icon { position: absolute; right: 2px; top: 2px; display: none; }
+.things .slot:not(.dear) .price, .things .lacks .price { display: none; }
+.things .lacks .icon { display: block; }
+.things .dear canvas { filter: saturate(0.85) opacity(0.7); }
+.looks .slot { width: 48px; height: 46px; }
+.looks .slot canvas { width: 40px; height: 40px; }
+
+/* The tools lie on the wood. */
+.rack { flex: none; display: grid; grid-template-columns: repeat(3, 78px); grid-auto-rows: 56px; gap: 4px 6px; align-content: end; }
+.rack button { flex-direction: column; gap: 0; min-height: 0; padding: 2px 0 8px; line-height: 18px; }
+.rack button:active:not(:disabled), .rack button[aria-pressed="true"] { padding-top: 6px; padding-bottom: 4px; }
+.rack button:disabled .icon { opacity: 0.4; }
+
+/* How it is done, and what is chosen in a small window. */
+.how {
+  position: absolute; bottom: calc(100% + 34px); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 24px);
+  padding: 5px 16px 8px; color: var(--cream); text-align: center; border-image: var(--dark) 6 fill / 12px; pointer-events: none; animation: rise 0.3s steps(6);
+}
+/* Who holds the pup, and the way out, is more important. */
+body:has(.hold, .ask) .how { visibility: hidden; }
+.how kbd { height: 24px; min-width: 22px; margin: 0 1px; padding: 0 6px 4px; vertical-align: -3px; }
+#world:active ~ #workbench .how, .talking #workbench .how { visibility: hidden; }
+.chooser { position: absolute; z-index: 3; bottom: calc(100% - 6px); width: min(560px, calc(100% - 16px)); padding: 8px 12px 14px 16px; border-image: var(--sheet) 6 fill / 12px; animation: rise 0.2s steps(4); }
+.chooser header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.chooser.lights { right: calc(18px + var(--right)); width: 460px; }
+.chooser.aquarium { left: calc(50% - 280px); }
+.climates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.climates .slot canvas { width: 100%; max-width: 128px; height: auto; }
+.fishes { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; max-height: min(260px, calc(100dvh / var(--zoom) - var(--bench) - 100px)); padding: 4px; }
+.fishes .slot { height: 72px; justify-content: center; }
+.fishes .slot canvas { width: 100px; height: 60px; }
+
+/* --- what makes room for the workbench --- */
+
+#fullness, #talk { display: none; }
+#fullness .icon { margin-right: -2px; }
+.building #fullness { display: flex; margin-top: 16px; }
+.building #fullness.full { color: #ffd2b8; }
+.building :is(#clock, #actions, #call, #gamesign), .building .charm:is([data-open="creator"], [data-open="book"], [data-open="toys"]) { display: none; }
+.building #chat { bottom: calc(var(--bench) + 44px); }
+.building #chatlog { max-height: 92px; }
+.building #talk { display: inline-flex; }
+.building #chat form, .building.talking #talk { display: none; }
+.building.talking #chat form { display: flex; }
+.building.talking #chat { z-index: 2; bottom: calc(max(var(--bench) + 44px, var(--keyboard, 0px) / var(--zoom) + 10px)); }
+.building #asks { bottom: calc(var(--bench) + 44px); }
+.building .name { opacity: 0.6; }
+
+.ask.welcome { max-width: 480px; }
+.ask.welcome > .icon { width: 72px; height: 72px; }
+
+/* --- a narrow window --- */
+
+@media (max-width: 960px) and (min-height: 521px) {
+  #workbench .tabs button:not([aria-pressed="true"]) span { display: none; }
+}
+
+/* --- a phone held upright: the tools lie below the drawers --- */
+
+@media (max-width: 760px) and (min-height: 521px) {
+  .planks { flex-direction: column; gap: 8px; padding: 16px calc(6px + var(--right)) calc(8px + var(--bottom)) calc(6px + var(--left)); }
+  #workbench .tabs { margin-top: -34px; }
+  #workbench .tabs button { min-height: 44px; margin-top: 4px; padding: 6px 0 4px; }
+  #workbench .tabs button[aria-pressed="true"] { flex: 2 0 auto; flex-direction: row; gap: 4px; min-height: 48px; margin-top: 0; padding: 6px 6px 4px; }
+  .drawer { grid-template: "things things" 72px "large counter" 104px / 60px minmax(0, 1fr); gap: 0 6px; padding: 4px 4px 4px; }
+  .large { width: 60px; height: 60px; }
+  .drawer > .icon { width: 48px; height: 48px; }
+  /* What it is and what to do with it, and all of its looks below. */
+  .counter { display: grid; grid-template: "naming acts" 52px "looks looks" 50px / minmax(0, 1fr) auto; gap: 2px 6px; padding: 0; }
+  .counter .naming { grid-area: naming; min-width: 0; }
+  .counter small { line-height: 17px; }
+  .counter .rail { grid-area: looks; }
+  .counter:not(:has(.looks .slot)) .naming { grid-row: 1 / span 2; }
+  /* The plates hang above it, the chat stands below it. */
+  .how { position: fixed; top: calc(60px + var(--top)); bottom: auto; left: 8px; right: 64px; width: auto; max-width: none; transform: none; line-height: 20px; }
+  .rack { grid-template-columns: repeat(5, minmax(0, 1fr)); grid-auto-rows: 50px; gap: 4px; }
+  .rack button { line-height: 16px; }
+  .rack .icon { margin-bottom: -2px; }
+  .rack [data-tool="done"] { grid-column: span 2; flex-direction: row; gap: 8px; }
+  .rack [data-tool="door"] { order: 1; } .rack :is([data-tool="undo"], [data-tool="redo"], [data-tool="light"]) { order: 2; } .rack [data-tool="done"] { order: 3; }
+}
+@media (max-width: 760px), (max-height: 520px) {
+  .things .slot { width: 68px; height: 62px; }
+  .things .slot canvas { width: 60px; height: 60px; margin: -4px 0; }
+  .things .price { height: 24px; padding-right: 4px; padding-left: 12px; }
+  .acts button:not(.sun):not(.fishy) { width: 44px; min-height: 44px; padding-left: 0; padding-right: 0; }
+  .acts button:not(.sun):not(.fishy) span { display: none; }
+  .fishy { min-height: 44px; padding: 5px 6px 11px; }
+  .fishy canvas + span { display: none; }
+  .acts .sun { min-height: 44px; padding-left: 10px; padding-right: 10px; gap: 5px; }
+  .chooser, .chooser.lights, .chooser.aquarium { left: 8px; right: 8px; width: auto; }
+}
+
+/* --- a phone on its side --- */
+
+@media (max-height: 520px) {
+  .planks { gap: 8px; padding: 14px calc(8px + var(--right)) calc(6px + var(--bottom)) calc(8px + var(--left)); }
+  #workbench .tabs { flex-direction: row; gap: 0; margin: -32px 0 -4px; }
+  #workbench .tabs button, #workbench .tabs button:active:not(:disabled), #workbench .tabs button[aria-pressed="true"] {
+    --face: var(--tab); --over: var(--tab-on); --down: var(--tab-on); flex: 1 1 auto; justify-content: center; min-height: 40px; padding: 6px 6px 6px 4px; gap: 3px;
+    border-image-slice: 8 8 2 8 fill; border-image-width: 16px 16px 4px 16px;
+  }
+  .drawer { grid-template: "things things" 68px "large counter" 52px / 56px minmax(0, 1fr); gap: 0 6px; padding: 4px 6px 6px; }
+  .large { width: 60px; height: 60px; margin: -6px 0 0; }
+  .drawer > .icon { width: 48px; height: 48px; margin-top: -6px; }
+  .counter { gap: 8px; padding: 0; }
+  .rack { grid-template-columns: repeat(3, 56px); grid-auto-rows: 46px; gap: 4px; }
+  .rack button span { display: none; }
+  .ask.welcome { max-width: 330px; }
+  .ask.welcome > .icon { display: none; }
+  .building #chat { bottom: calc(var(--bench) + 34px); }
+  .building #chatlog { max-height: 60px; }
+}

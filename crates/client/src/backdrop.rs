@@ -77,7 +77,8 @@ pub struct Painter<'a> {
     rain: f32,
     breath: f32,
     waters: [[u32; 6]; WATER_STEPS],
-    moon: Moon,
+    /// Only at the lake.
+    moon: Option<Moon>,
     night: i32,
     hour: &'a Hour,
     /// How thick mist lies on land and on water, from warm to cold.
@@ -103,7 +104,7 @@ impl<'a> Painter<'a> {
             rain: view.rain,
             breath: (view.clock as f32 / 900.0).sin() * 3.0,
             waters: water(view.minute, view.rain),
-            moon: Moon::of(view),
+            moon: None,
             night: (hour.dark * 256.0) as i32,
             hour,
             mist: [mist(0.7), mist(1.5)],
@@ -111,8 +112,14 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// At the lake the moon lies in the water.
+    pub fn with_moon(mut self, view: &View) -> Self {
+        self.moon = Some(Moon::of(view));
+        self
+    }
+
     /// Paints ground and water of a row from the world position on.
-    fn colors(&self, x0: i32, y: i32, color: &mut [u32]) {
+    pub fn colors(&self, x0: i32, y: i32, color: &mut [u32]) {
         let from = (y * WORLD_W + x0) as usize;
         let land = &self.ground.land[from..][..color.len()];
         let depth = &self.ground.depth[from..][..color.len()];
@@ -202,7 +209,7 @@ impl<'a> Painter<'a> {
         // The moon lies deep below, bent by the waves above it.
         if (x - MOON.0).abs() < MOON.2 + 20
             && (y - MOON.1).abs() < MOON.2 + 20
-            && let Some((light, strength)) = self.moon.at(x + (b - 128) / 14, y + (a - 128) / 18)
+            && let Some((light, strength)) = self.moon.as_ref().and_then(|m| m.at(x + (b - 128) / 14, y + (a - 128) / 18))
         {
             color = mix(color, light, strength);
             shining = strength * self.night / 256;
@@ -252,6 +259,8 @@ pub struct Backdrop {
     moment: (i32, f32, f32),
     /// The rows where the next bands of water and of light begin.
     next: [i32; 2],
+    /// Parts of the world that look different now.
+    stale: Vec<[i32; 4]>,
     /// Colours of ground and water, 0 where there is only sky.
     color: Vec<u32>,
     mist: Vec<u8>,
@@ -263,10 +272,19 @@ pub struct Backdrop {
 impl Backdrop {
     pub fn new(w: i32, h: i32) -> Self {
         let size = (w * h) as usize;
-        Backdrop { w, h, corner: None, moment: (0, 0.0, 0.0), next: [0; 2], color: vec![0; size], mist: vec![0; size], tone: vec![0; size], air: vec![0; size] }
+        Backdrop { w, h, corner: None, moment: (0, 0.0, 0.0), next: [0; 2], stale: Vec::new(), color: vec![0; size], mist: vec![0; size], tone: vec![0; size], air: vec![0; size] }
     }
 
-    /// Paints what came into view and renews a band.
+    /// These pixels of the ground have changed: left, top, right, bottom.
+    pub fn forget(&mut self, area: [i32; 4]) {
+        self.stale.push(area);
+    }
+
+    pub fn forget_all(&mut self) {
+        self.corner = None;
+    }
+
+    /// Paints what came into view and what has changed, and renews a band.
     pub fn follow(&mut self, cam: (i32, i32), painter: &Painter) {
         let (w, h) = (self.w, self.h);
         let (clock, minute, rain) = std::mem::replace(&mut self.moment, (painter.clock, painter.minute, painter.rain));
@@ -274,6 +292,7 @@ impl Backdrop {
         if (painter.clock - clock).abs() > 700 || (painter.minute - minute).abs() > 2.0 || (painter.rain - rain).abs() > 0.2 {
             self.corner = None;
         }
+        let stale = std::mem::take(&mut self.stale);
         let old = self.corner.replace(cam);
         let Some(old) = old.filter(|o| (o.0 - cam.0).abs() < w && (o.1 - cam.1).abs() < h) else {
             (cam.1..cam.1 + h).for_each(|y| self.fill(cam.0, cam.0 + w, y, painter, [true; 2]));
@@ -285,6 +304,11 @@ impl Backdrop {
             } else {
                 self.fill(cam.0, old.0, y, painter, [true; 2]);
                 self.fill(old.0 + w, cam.0 + w, y, painter, [true; 2]);
+            }
+        }
+        for [left, top, right, bottom] in stale {
+            for y in top.max(cam.1)..bottom.min(cam.1 + h) {
+                self.fill(left.max(cam.0), right.min(cam.0 + w), y, painter, [true; 2]);
             }
         }
         for (n, time) in RENEWED_IN.into_iter().enumerate() {
@@ -356,10 +380,10 @@ mod tests {
     fn what_is_kept_is_what_would_be_painted() {
         let (ground, noise) = (Ground::paint(&Map::lake()), Textures::new());
         let view = View {
-            corner: (0, 0), clock: 41_300, now_ms: 1_795_400_300_000, minute: 1300.0, rain: 0.5, me: None, mark: None, deeds: Vec::new(),
+            corner: (0, 0), clock: 41_300, now_ms: 1_795_400_300_000, minute: 1300.0, rain: 0.5, me: None, mark: None, deeds: Vec::new(), holds: Vec::new()
         };
         let hour = Hour::of(&view);
-        let painter = Painter::new(&ground, &noise, &view, &hour);
+        let painter = Painter::new(&ground, &noise, &view, &hour).with_moon(&view);
         let (w, h) = (90, 70);
         let mut kept = Backdrop::new(w, h);
         // Steps in all directions, one of them farther than the screen is wide.

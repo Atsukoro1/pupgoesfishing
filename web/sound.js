@@ -1,7 +1,8 @@
-// Music and sounds, made here from oscillators and noise. The tune is written
-// while it plays, from the time of day and the place where the pup stands. Only
-// the cold blue side has a recorded song. Everybody at the lake hears the same
-// at the same moment, because all of it follows the clock.
+// Music and sounds. The warm and the cold side have a recorded song each; until
+// one is loaded, a tune is written here while it plays, from the time of day and
+// the place where the pup stands. Everything else is made from oscillators and
+// noise. Everybody at the lake hears the same at the same moment, because all of
+// it follows the clock.
 
 import { saved } from "./dom.js";
 import { tapes } from "./tapes.js";
@@ -74,7 +75,7 @@ export function orchestra(ctx) {
   const nature = gain(1, master);
   const effects = gain(1, master);
   const voices = gain(1, master);
-  const song = gain(0, master);
+  const songs = { warm: gain(0, master), cold: gain(0, master) };
   // A boombox has small speakers: little bass and a nose. It gets quieter and
   // moves to one side when the pup walks away from it.
   const boombox = gain(0, master);
@@ -133,7 +134,7 @@ export function orchestra(ctx) {
     node.connect(gain(wet / Math.max(dry, 0.01), far));
     return node;
   };
-  // What `writeBar` plays, which makes way for the song.
+  // What `writeBar` plays, which makes way for the songs.
   const tune = [gain(1, music), gain(1, room)];
   const pads = filter("lowpass", 900, send(0.7, 0.6, tune));
   const kalimba = send(0.85, 0.3, tune);
@@ -381,6 +382,9 @@ export function orchestra(ctx) {
     }
   }
 
+  /** When the last stroke of a brush was heard. */
+  let painted = 0;
+
   const sounds = {
     cast(t) {
       const env = gain(0, effects);
@@ -406,7 +410,34 @@ export function orchestra(ctx) {
     lower(t) { swish(t, 0.03, 300, 900, 0.22); knock(t + 0.2, 0.17, 0.55); knock(t + 0.27, 0.07, 0.7); },
     raise(t) { swish(t, 0.03, 800, 260, 0.2); knock(t, 0.08, 0.8); },
     page: (t) => swish(t, 0.06, 1800, 4200, 0.16),
-    put(t) { tone(t, 150, { type: "triangle", level: 0.16, decay: 0.12, slide: 90, to: effects }); chime(t + 0.05, [72, 79], 0.07, 0.06, 0.3); },
+    // A soft thump of wood. Never the same twice, because it is heard often.
+    put(t) {
+      const high = 0.9 + Math.random() * 0.25;
+      tone(t, 150 * high, { type: "triangle", level: 0.17, decay: 0.13, slide: 85, to: effects });
+      knock(t + 0.004, 0.07, 0.5 * high);
+    },
+    // A small pop.
+    take(t) {
+      tone(t, 330, { level: 0.16, attack: 0.002, decay: 0.07, slide: 780, to: effects });
+      swish(t + 0.03, 0.02, 900, 2600, 0.12);
+    },
+    // One stroke of a brush. Whoever paints a meadow hears a few of them, not a hundred.
+    paint(t) {
+      if (t - painted < 0.085) return;
+      painted = t;
+      const low = 900 + Math.random() * 500;
+      swish(t, 0.028, low, low * 1.9, 0.13);
+    },
+    key(t) { knock(t, 0.05, 2.6); chime(t + 0.04, [84, 88], 0.06, 0.05, 0.35); },
+    invited: (t) => chime(t, [72, 79, 84, 88], 0.1, 0.09, 0.8),
+    // Up through the clouds.
+    travel(t) {
+      swish(t, 0.05, 260, 1500, 1.1);
+      [65, 69, 72, 76, 79, 84, 88, 91, 96].forEach((note, k) => {
+        tone(t + 0.05 + k * 0.085, hertz(note), { level: 0.045, attack: 0.03, decay: 0.9, to: ring });
+        tone(t + 0.07 + k * 0.085, hertz(note) * 2.01, { level: 0.012, attack: 0.03, decay: 0.7, to: ring });
+      });
+    },
     piece: (t) => knock(t, 0.2),
     dice(t) { for (let k = 0; k < 7; k++) knock(t + 0.09 * k + Math.random() * 0.04, 0.16 - k * 0.012, 1.3 + Math.random() * 0.7); },
     kick(t) { tone(t, 230, { level: 0.2, decay: 0.16, slide: 95, to: effects }); knock(t, 0.06, 0.6); },
@@ -436,6 +467,31 @@ export function orchestra(ctx) {
       }
       chime(t + 0.5, [72, 76, 79], 0.34, 0.05, 0.6, there);
     },
+    clip(t) {
+      // A clasp that snaps shut, and the tag on the collar.
+      tone(t, 1500, { type: "triangle", level: 0.16, attack: 0.001, decay: 0.04, slide: 900, to: there });
+      tone(t + 0.07, 2300, { type: "triangle", level: 0.14, attack: 0.001, decay: 0.05, slide: 1700, to: there });
+      chime(t + 0.12, [88, 93, 88], 0.07, 0.05, 0.5, there);
+    },
+    unclip(t) {
+      tone(t, 1900, { type: "triangle", level: 0.14, attack: 0.001, decay: 0.05, slide: 1100, to: there });
+      chime(t + 0.08, [81, 84], 0.09, 0.05, 0.4, there);
+    },
+    cage(t) {
+      // Down it comes: a thud, and every bar rings.
+      tone(t, 130, { type: "triangle", level: 0.34, attack: 0.002, decay: 0.2, slide: 62, to: there });
+      for (const [n, f] of [523, 784, 1047, 1571, 2217].entries()) {
+        tone(t + n * 0.012, f * 1.01, { type: "triangle", level: 0.05, attack: 0.002, decay: 0.9 - n * 0.12, to: there });
+      }
+      tone(t + 0.2, 150, { type: "triangle", level: 0.12, attack: 0.002, decay: 0.12, slide: 90, to: there });
+    },
+    opened(t) {
+      swish(t, 0.06, 400, 2200, 0.6, there);
+      chime(t, [72, 76, 79, 84, 88], 0.07, 0.06, 0.7, there);
+    },
+    rattle(t) {
+      for (let k = 0; k < 5; k++) tone(t + k * 0.05, [784, 1047, 880, 1175, 932][k], { type: "triangle", level: 0.06, attack: 0.001, decay: 0.16, to: ring });
+    },
     dance(t) {
       // Three bars of a jig in the steps of the pups.
       const tune = [77, 81, 84, 81, 82, 86, 89, 86, 84, 81, 77, 79, 77];
@@ -448,7 +504,7 @@ export function orchestra(ctx) {
 
   const kit = { ctx, gain, filter, noise, tone, pulse };
   return {
-    ctx, music, nature, effects, voices, boombox, side, box, across, there, song, tune,
+    ctx, music, nature, effects, voices, boombox, side, box, across, there, songs, tune,
     writeBar, scatter, setAir, sounds, tapes: tapes(kit), say: mouth({ ...kit, out: voices }),
   };
 }
@@ -457,28 +513,32 @@ export function orchestra(ctx) {
 
 const levels = { on: true, music: 0.6, nature: 0.6, effects: 0.7, voices: 0.7, ...saved.get("sound") };
 let band = null;
-let mood = { night: false, dusk: false, raining: false, warm: 1, fire: 0, whale: 0 };
+let mood = { night: false, dusk: false, raining: false, warm: 1, isle: false, fire: 0, whale: 0 };
 let nextBar = 0;
 let nextSecond = 0;
 /** The nearest boombox: its tape, how loud it is and on which side. */
 let near = { tape: -1, loud: 0, pan: 0 };
 let deck = null;
 
-/** The song of the cold side. A new pass begins every so many seconds, under
+/** The songs of the two sides. A new pass begins every so many seconds, under
  *  the last notes of the one before. */
-const SONG = { url: "music/demoamb.mp3", every: 220, level: 1.4 };
-const song = {
-  buffer: null, busy: false,
-  /** How much of the music it is where the pup stands, and since when none. */
+const SONGS = [
+  { side: "warm", url: "music/cozy_demo.mp3", every: 194, level: 0.85 },
+  { side: "cold", url: "music/demoamb.mp3", every: 220, level: 1.4 },
+].map((song) => ({
+  ...song, buffer: null, busy: false,
+  /** How loud it is where the pup stands, and when it was heard last. */
   part: 0, left: 0,
   /** What is playing or about to: { begin, node, out }. */
   passes: [],
-};
+}));
+/** How loud the written tune is, which stands in for songs that are missing. */
+let written = 1;
 
-async function fetchSong() {
+async function fetchSong(song) {
   song.busy = true;
   try {
-    const answer = await fetch(SONG.url);
+    const answer = await fetch(song.url);
     if (!answer.ok) throw new Error(answer.status);
     // A lower rate than usual, because minutes of music take a lot of memory.
     song.buffer = await new OfflineAudioContext(2, 1, 32_000).decodeAudioData(await answer.arrayBuffer());
@@ -492,30 +552,37 @@ async function fetchSong() {
   song.busy = false;
 }
 
+/** Whether the pup is so far on the other side that a song is not needed soon. */
+const isFar = (song) => (song.side === "cold" ? leaning() >= 0.98 : leaning() <= 0.02);
+
+/** At the lake one song turns into the other on the way. An isle is the same
+ *  everywhere, so it has only one of them. */
+const leaning = () => (mood.isle ? Math.round(mood.warm) : mood.warm);
+
 function endPass({ node, out }, now) {
   out.gain.setTargetAtTime(0, now, 0.2);
   node.stop(now + 1.5);
 }
 
-function playSong(now, clock) {
+function playSong(song, now, clock) {
   const wanted = song.part > 0 && levels.on && levels.music > 0;
   if (wanted) song.left = now;
   // Passes that lost the clock, as when a phone slept, or that nobody hears.
-  const first = now - (clock % SONG.every);
+  const first = now - (clock % song.every);
   const kept = song.passes.filter((p) => now < p.begin + song.buffer.duration
-    && (wanted || now - song.left < 6) && [-1, 0, 1].some((n) => Math.abs(p.begin - first - n * SONG.every) < 1));
+    && (wanted || now - song.left < 6) && [-1, 0, 1].some((n) => Math.abs(p.begin - first - n * song.every) < 1));
   for (const pass of song.passes) if (!kept.includes(pass)) endPass(pass, now);
   song.passes = kept;
   if (!wanted) {
-    if (mood.warm >= 0.98 && now - song.left > 180) song.buffer = null;
+    if (isFar(song) && now - song.left > 180) song.buffer = null;
     return;
   }
-  for (const begin of [first, first + SONG.every]) {
+  for (const begin of [first, first + song.every]) {
     if (begin > now + 30 || kept.some((p) => Math.abs(p.begin - begin) < 1)) continue;
     const { ctx } = band;
     const [node, out] = [ctx.createBufferSource(), ctx.createGain()];
     node.buffer = song.buffer;
-    node.connect(out).connect(band.song);
+    node.connect(out).connect(band.songs[song.side]);
     if (begin < now) {
       out.gain.setValueAtTime(0, now);
       out.gain.linearRampToValueAtTime(1, now + 0.4);
@@ -530,18 +597,16 @@ const apply = () => {
   const set = (node, name, part, slowly) => {
     // Ears hear steps of loudness, not of voltage.
     const level = levels.on ? levels[name] ** 2 * 2 * part : 0;
-    band[node].gain.setTargetAtTime(level, band.ctx.currentTime, slowly);
+    node.gain.setTargetAtTime(level, band.ctx.currentTime, slowly);
   };
   // The music of the lake steps back for a boombox.
-  set("music", "music", 1 - near.loud * 0.94, 0.3);
-  set("boombox", "music", near.loud ** 1.4, 0.15);
-  // One turns into the other without getting quieter on the way.
-  const turn = song.part * Math.PI / 2;
-  set("song", "music", (1 - near.loud * 0.94) * SONG.level * Math.sin(turn), 0.8);
-  for (const { gain } of band.tune) gain.setTargetAtTime(Math.cos(turn), band.ctx.currentTime, 0.8);
-  set("nature", "nature", 1, 0.08);
-  set("effects", "effects", 1, 0.08);
-  set("voices", "voices", 1, 0.08);
+  set(band.music, "music", 1 - near.loud * 0.94, 0.3);
+  set(band.boombox, "music", near.loud ** 1.4, 0.15);
+  for (const song of SONGS) set(band.songs[song.side], "music", (1 - near.loud * 0.94) * song.level * song.part, 0.8);
+  for (const { gain } of band.tune) gain.setTargetAtTime(written, band.ctx.currentTime, 0.8);
+  set(band.nature, "nature", 1, 0.08);
+  set(band.effects, "effects", 1, 0.08);
+  set(band.voices, "voices", 1, 0.08);
 };
 
 function playTape(now, clock) {
@@ -587,13 +652,13 @@ function compose() {
   if (levels.on && levels.music > 0) {
     nextBar = Math.max(nextBar, Math.ceil(clock / BAR));
     while (nextBar * BAR < clock + BAR * 1.2) {
-      if (song.part < 1) band.writeBar(nextBar, now + nextBar * BAR - clock, mood);
+      if (written > 0) band.writeBar(nextBar, now + nextBar * BAR - clock, mood);
       nextBar++;
     }
     // From the border on, so that it is there when the pup arrives.
-    if (mood.warm < 0.98 && !song.buffer && !song.busy) fetchSong();
+    for (const song of SONGS) if (!isFar(song) && !song.buffer && !song.busy) fetchSong(song);
   }
-  if (song.buffer) playSong(now, clock);
+  for (const song of SONGS) if (song.buffer) playSong(song, now, clock);
   playTape(now, clock);
   if (levels.on && levels.nature > 0) {
     nextSecond = Math.max(nextSecond, now);
@@ -622,10 +687,15 @@ export function setVolume(name, value) {
 
 export function setMood(next) {
   mood = { ...mood, ...next };
-  // All of it where the land is blue, nothing where it is gold.
-  const part = song.buffer ? Math.max(0, Math.min(1, (0.6 - mood.warm) / 0.35)) : 0;
-  if (part === song.part) return;
-  song.part = part;
+  // One turns into the other without getting quieter on the way: all of one
+  // where the land is blue, all of the other where it is gold.
+  const cold = Math.max(0, Math.min(1, (0.6 - leaning()) / 0.35)) * Math.PI / 2;
+  const share = { warm: cold === Math.PI / 2 ? 0 : Math.cos(cold), cold: Math.sin(cold) };
+  const parts = SONGS.map((song) => (song.buffer ? share[song.side] : 0));
+  const rest = Math.hypot(...SONGS.map((song) => (song.buffer ? 0 : share[song.side])));
+  if (rest === written && parts.every((part, n) => part === SONGS[n].part)) return;
+  parts.forEach((part, n) => { SONGS[n].part = part; });
+  written = rest;
   apply();
 }
 

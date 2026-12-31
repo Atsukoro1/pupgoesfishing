@@ -31,7 +31,7 @@ pub fn bayer(x: i32, y: i32) -> i32 {
     M[((y & 3) * 4 + (x & 3)) as usize]
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Canvas {
     pub w: i32,
     pub h: i32,

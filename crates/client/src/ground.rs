@@ -1,8 +1,12 @@
 //! Paints the whole ground once: moss, sand, paths, docks and the cliffs of
 //! the island. Water and sky stay empty here because they move every frame.
+//! The lake is painted here from its shape, isles in `ground/isle.rs` from the
+//! tiles that their pups lay.
+
+mod isle;
 
 use crate::canvas::{OPAQUE, bayer, mix, shade};
-use pup_shared::map::{H, Map, Prop, TILE, Tile, W, hash, noise, shape, warmth};
+use pup_shared::map::{H, Map, Object, Prop, TILE, Tile, W, hash, noise, shape};
 
 pub const WORLD_W: i32 = W * TILE;
 pub const WORLD_H: i32 = H * TILE;
@@ -58,6 +62,8 @@ pub struct Ground {
     pub depth: Vec<u8>,
     /// 0 on the cold side to 255 on the warm side.
     pub warm: Vec<u8>,
+    /// What `repaint` has to know about an isle.
+    plan: Option<isle::Plan>,
 }
 
 /// One value per tile, read with smooth transitions between tiles.
@@ -105,10 +111,212 @@ fn mosaic(x: i32, y: i32) -> ((i32, i32), u32, bool) {
     (at, stone, next - near <= 1.3)
 }
 
+/// The pixels of a tile.
+fn pixels(tx: i32, ty: i32) -> impl Iterator<Item = (i32, i32)> {
+    (0..TILE * TILE).map(move |n| (tx * TILE + n % TILE, ty * TILE + n / TILE))
+}
+
+/// Every column of pixels ends at its own height, so the edge of moss looks
+/// like blades hanging over what is below it.
+fn blade(x: i32) -> i32 {
+    [0, 2, 1, 4, 0, 3, 1, 5, 2, 0, 3][hash(x, 0, 55) as usize % 11]
+}
+
+/// Moss grows in layers, 1 to 3.
+fn layer(x: i32, y: i32) -> u8 {
+    let y = y + blade(x);
+    height_of_moss(noise(x, y, 54, 57), noise(x, y, 21, 58), noise(x, y, 8, 59))
+}
+
+fn height_of_moss(wide: f32, middle: f32, small: f32) -> u8 {
+    let v = wide * 0.55 + middle * 0.3 + small * 0.15;
+    1 + (v > 0.45) as u8 + (v > 0.6) as u8
+}
+
+/// The two sides mix in steps, like everything drawn in pixels.
+fn in_steps(warm: f32, x: i32, y: i32) -> i32 {
+    let dither = bayer(x, y) as f32 / 16.0 - 0.5;
+    ((warm * 6.0 + dither * 0.9 + 0.5) as i32).clamp(0, 6) * 256 / 6
+}
+
+/// Dry sand in three tones.
+fn sand_tone(x: i32, y: i32) -> usize {
+    let n = noise(x, y, 17, 53) * 0.6 + noise(x, y, 5, 54) * 0.4;
+    let dither = bayer(x, y) as f32 / 16.0 - 0.5;
+    ((n * 1.5 - 0.25) * 3.0 + dither * 0.55).clamp(0.0, 2.0) as usize
+}
+
+/// How far the rock hangs down below an edge at `x`, `y`.
+fn rock_length(x: i32, y: i32) -> i32 {
+    let spike = noise(x, y / 40, 9, 46) * 0.65 + noise(x, y / 40, 4, 47) * 0.35;
+    16 + (spike * spike * 74.0) as i32
+}
+
+/// Hanging rock `dy` pixels below an edge at `x`, `y`. `None` where it is
+/// worn away.
+fn rock(x: i32, y: i32, dy: i32, long: i32, warm: i32) -> Option<u32> {
+    let t = dy as f32 / long as f32;
+    // Rounded columns of rock with layers across them.
+    let column = noise(x, 0, 6, 48) * 2.6 - t * 1.7 + 1.0;
+    let layer = (dy + (noise(x, y, 22, 49) * 14.0) as i32) % 9 == 0;
+    let level = (column + layer as i32 as f32 * 0.9).clamp(0.0, 3.0) as usize;
+    let color = if dy < 2 { shade(MOSS.at(0, warm), 76) } else { ROCK.at(level, warm) };
+    (t < 0.75 || bayer(x, y + dy) as f32 / 16.0 > (t - 0.75) * 4.0).then_some(color)
+}
+
+/// A plank of a dock. `upright` ones run up and down.
+fn plank(x: i32, y: i32, upright: bool, warm: i32) -> u32 {
+    let (along, over) = if upright { (x, y) } else { (y, x) };
+    let plank = along.div_euclid(5);
+    let wood = WOOD.at(hash(plank, 0, 71) as usize % 4, warm);
+    match along.rem_euclid(5) {
+        0 => GAP.at(0, warm),
+        1 => shade(wood, 113),
+        _ if hash(over / 5, plank, 72) % 9 == 0 => shade(wood, 88),
+        _ => wood,
+    }
+}
+
+/// Whether the planks of a dock run up and down on this tile: across the
+/// longer way over it.
+fn is_upright(dock: &impl Fn(i32, i32) -> bool, tx: i32, ty: i32) -> bool {
+    let run = |dx: i32, dy: i32| (1..12).take_while(|n| dock(tx + dx * n, ty + dy * n)).count();
+    run(1, 0) + run(-1, 0) > run(0, 1) + run(0, -1)
+}
+
+/// The sides of a dock tile where the dock ends.
+fn draw_dock_edge(
+    tx: i32, ty: i32, dock: &impl Fn(i32, i32) -> bool, warm: i32, mut put: impl FnMut(i32, i32, u32),
+) {
+    let (x0, y0) = (tx * TILE, ty * TILE);
+    for n in 0..TILE {
+        if !dock(tx - 1, ty) {
+            put(x0, y0 + n, shade(WOOD.at(3, warm), 72));
+        }
+        if !dock(tx + 1, ty) {
+            put(x0 + TILE - 1, y0 + n, shade(WOOD.at(3, warm), 72));
+        }
+        if !dock(tx, ty - 1) {
+            put(x0 + n, y0, shade(WOOD.at(2, warm), 112));
+        }
+    }
+}
+
+/// The front of a dock tile and its legs, just below the tile.
+fn draw_dock_face(tx: i32, ty: i32, warm: i32, mut put: impl FnMut(i32, i32, u32)) {
+    let (x0, y0) = (tx * TILE, ty * TILE + TILE);
+    for (dx, dy) in (0..4).flat_map(|dy| (0..TILE).map(move |dx| (dx, dy))) {
+        let color = if dy == 0 { shade(WOOD.at(2, warm), 108) } else { shade(WOOD.at(3, warm), 78 - dy * 8) };
+        put(x0 + dx, y0 + dy, color);
+    }
+    for (dx, dy) in (4..9).flat_map(|dy| (0..3).map(move |dx| (dx, dy))) {
+        for x in [x0 + 1, x0 + TILE - 4] {
+            put(x + dx, y0 + dy, shade(WOOD.at(3, warm), 62 - dx * 8));
+        }
+    }
+}
+
+/// The water in the shadow of a dock tile.
+fn dock_shadow(tx: i32, ty: i32) -> impl Iterator<Item = (i32, i32)> {
+    (4..11).flat_map(move |dy| (0..TILE).map(move |dx| (tx * TILE + dx, ty * TILE + TILE + dy)))
+}
+
+/// Grass, a star flower, frost or a shell on ground of the colour `base`.
+/// `r` decides about it, and the number beside the tile is how lush it is at
+/// least.
+fn draw_detail(
+    (x, y): (i32, i32), r: u32, (tile, least): (Tile, u32), base: u32, warm: bool, mut put: impl FnMut(i32, i32, u32),
+) {
+    let roll = (r >> 14) % 100;
+    let (dark, light) = (shade(base, 84), shade(base, 118));
+    let lush = (((noise(x, y, 34, 66) - 0.3) * 130.0) as u32).max(least);
+    match tile {
+        Tile::Bloom if roll < lush * 2 / 3 => {
+            // Four petals; a different flower in every patch.
+            let kind = (noise(x, y, 60, 64) * 3.0) as usize % 3;
+            let petal = if warm {
+                [0xFFF1DC, 0xFFE08E, 0xBFE8D0][kind]
+            } else {
+                [0xE9F6FF, 0xD9C2FF, 0xA8F6FF][kind]
+            };
+            put(x, y + 1, dark);
+            for (dx, dy) in [(0, -1), (-1, 0), (1, 0)] {
+                put(x + dx, y + dy, petal);
+            }
+            put(x, y, if warm { 0xE8703C } else { 0x5B7DB8 });
+        }
+        Tile::Moss | Tile::Bloom if roll < 8 + lush => {
+            const GRASS: [&[(i32, i32)]; 4] = [
+                &[(-2, -1), (-1, 0), (0, -2), (0, -1), (0, 0), (1, 0), (2, -1)],
+                &[(0, 0), (0, -1), (2, 0), (2, -1), (2, -2), (4, 0)],
+                &[(-1, -1), (0, 0), (1, -1), (1, -2)],
+                &[(0, 0), (1, 0), (3, 1), (-2, 1)],
+            ];
+            const FROST: [&[(i32, i32)]; 2] =
+                [&[(0, -2), (0, 2), (-2, 0), (2, 0), (0, 0)], &[(0, 0), (3, -1), (1, 2)]];
+            let frost = !warm && r >> 22 & 1 == 0;
+            let shape = match frost {
+                true => FROST[(r >> 24) as usize % 2],
+                false => GRASS[(r >> 24) as usize % 4],
+            };
+            for &(dx, dy) in shape {
+                put(x + dx, y + dy, if dy < 0 || frost { light } else { dark });
+            }
+        }
+        Tile::Sand if roll < 8 => {
+            put(x, y, 0xFFFFFF);
+            put(x + 1, y, if warm { 0xF08E86 } else { 0x86ADD8 });
+            put(x, y + 1, dark);
+        }
+        Tile::Sand if roll < 30 => {
+            put(x, y, dark);
+            put(x + 1, y, dark);
+        }
+        _ => {}
+    }
+}
+
+/// Where petals fall from a tree or a bush, and their two colours. `seed`
+/// scatters them; the second colour is `None` for the small ones.
+fn petals(o: &Object, seed: i32) -> impl Iterator<Item = (i32, i32, u32, Option<u32>)> {
+    const PETALS: [[u32; 2]; 4] =
+        [[0xFFC2AC, 0xF29A92], [0xFFDD9E, 0xF4B46E], [0xDCC4F2, 0xB294DC], [0xB4E2BE, 0x74BE9E]];
+    let (count, reach) = match o.kind {
+        Prop::CloudTree => (16 + o.look as i32 % 3 * 22, 16.0 + (o.look % 3) as f32 * 13.0),
+        Prop::Bush if o.look < 12 => (9, 17.0),
+        _ => (0, 0.0),
+    };
+    let (ox, oy, [color, other]) = (o.x, o.y, PETALS[o.look as usize / 3 % 4]);
+    (0..count).map(move |k| {
+        let r = hash(seed, k, 65);
+        let (a, far) = ((r % 628) as f32 / 100.0, ((r >> 10) % 100) as f32 / 100.0);
+        let far = far.sqrt() * reach;
+        let (x, y) = (ox + (a.cos() * far) as i32, oy + (a.sin() * far * 0.5) as i32 + 1);
+        (x, y, color, (r >> 24 & 1 == 0).then_some(other))
+    })
+}
+
 impl Ground {
     pub fn paint(map: &Map) -> Self {
+        if map.is_lake() { Ground::paint_lake(map) } else { Ground::paint_isle(map) }
+    }
+
+    /// Paints again what looks different after these tiles changed, and
+    /// returns the pixels that may have changed: left, top, right, bottom.
+    /// Trees and bushes that came or went are noticed too, because petals lie
+    /// around them, and so is another climate.
+    pub fn repaint(&mut self, map: &Map, tiles: &[(i32, i32)]) -> [i32; 4] {
+        let known = self.plan.as_ref().is_some_and(|plan| plan.is_for(map));
+        if !known {
+            *self = Ground::paint(map);
+            return [0, 0, WORLD_W, WORLD_H];
+        }
+        self.repaint_isle(map, tiles)
+    }
+
+    fn paint_lake(map: &Map) -> Self {
         let size = (WORLD_W * WORLD_H) as usize;
-        let mut g = Ground { land: vec![0; size], depth: vec![0; size], warm: vec![0; size] };
+        let mut g = Ground { land: vec![0; size], depth: vec![0; size], warm: vec![0; size], plan: None };
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
         // Distances in tiles, more than 0 inside. Smooth, so that shores bend
         // instead of following the corners of tiles.
@@ -141,18 +349,8 @@ impl Ground {
             if on { path[(y * WORLD_W + x) as usize] } else { -99.0 }
         };
         let bloom = Grid::new(|x, y| flag(map.tile(x, y) == Tile::Bloom));
-        let heat = Grid::new(warmth);
-        // Moss grows in layers. Every column of pixels ends at its own height,
-        // so the edge of a layer looks like blades hanging over the next.
-        let blade = |x: i32| [0, 2, 1, 4, 0, 3, 1, 5, 2, 0, 3][hash(x, 0, 55) as usize % 11];
-        let layers: Vec<u8> = (0..size as i32)
-            .map(|i| {
-                let (x, y) = (i % WORLD_W, i / WORLD_W);
-                let y = y + blade(x);
-                let v = noise(x, y, 54, 57) * 0.55 + noise(x, y, 21, 58) * 0.3 + noise(x, y, 8, 59) * 0.15;
-                1 + (v > 0.45) as u8 + (v > 0.6) as u8
-            })
-            .collect();
+        let heat = Grid::new(|x, y| map.warmth(x, y));
+        let layers: Vec<u8> = (0..size as i32).map(|i| layer(i % WORLD_W, i / WORLD_W)).collect();
 
         for y in 0..WORLD_H {
             for x in 0..WORLD_W {
@@ -172,8 +370,7 @@ impl Ground {
                     g.depth[i] = (depth * 254.0) as u8 + 1;
                     continue;
                 }
-                // The two sides mix in steps, like everything drawn in pixels.
-                let warm = (((warm * 6.0 + dither * 0.9 + 0.5) as i32).clamp(0, 6)) * 256 / 6;
+                let warm = in_steps(warm, x, y);
                 let sandy = beach.at(x, y) + rough + 0.5;
                 // Whole stones only: the edge of a path is where they end, and
                 // a few lie loose beside it.
@@ -195,13 +392,11 @@ impl Ground {
                 } else if trodden > 1.0 || (laid && gap) {
                     shade(MOSS.at(0, warm), 90)
                 } else if sandy > 0.5 {
-                    let n = noise(x, y, 17, 53) * 0.6 + noise(x, y, 5, 54) * 0.4;
-                    let tone = ((n * 1.5 - 0.25) * 3.0 + dither * 0.55).clamp(0.0, 2.0) as usize;
                     match wetness {
                         w if w > 0.42 => shade(WET_SAND.at(0, warm), 86),
                         w if w > 0.32 + dither * 0.05 => WET_SAND.at(0, warm),
                         _ if sandy < 0.56 => shade(SAND.at(0, warm), 88),
-                        _ => SAND.at(tone, warm),
+                        _ => SAND.at(sand_tone(x, y), warm),
                     }
                 } else if sandy > 0.43 || trodden > -1.5 {
                     // Moss hangs over the sand and the path in a darker rim.
@@ -239,19 +434,12 @@ impl Ground {
                     continue;
                 }
                 let warm = self.warm_at(x, y);
-                let spike = noise(x, y / 40, 9, 46) * 0.65 + noise(x, y / 40, 4, 47) * 0.35;
-                let long = 16 + (spike * spike * 74.0) as i32;
+                let long = rock_length(x, y);
                 for dy in 0..long {
                     if y + dy >= WORLD_H || !self.is_sky(x, y + dy) {
                         break;
                     }
-                    let t = dy as f32 / long as f32;
-                    // Rounded columns of rock with layers across them.
-                    let column = noise(x, 0, 6, 48) * 2.6 - t * 1.7 + 1.0;
-                    let layer = (dy + (noise(x, y, 22, 49) * 14.0) as i32) % 9 == 0;
-                    let level = (column + layer as i32 as f32 * 0.9).clamp(0.0, 3.0) as usize;
-                    let color = if dy < 2 { shade(MOSS.at(0, warm), 76) } else { ROCK.at(level, warm) };
-                    if t < 0.75 || bayer(x, y + dy) as f32 / 16.0 > (t - 0.75) * 4.0 {
+                    if let Some(color) = rock(x, y, dy, long, warm) {
                         self.land[((y + dy) * WORLD_W + x) as usize] = OPAQUE | color;
                     }
                 }
@@ -282,7 +470,6 @@ impl Ground {
                 let r = hash(cx, cy, 61);
                 let x = cx * CELL + (r >> 4) as i32 % CELL;
                 let y = cy * CELL + (r >> 9) as i32 % CELL;
-                let roll = (r >> 14) % 100;
                 // Only on ground that is the same all around.
                 let spots = [(x - 3, y - 3), (x + 3, y - 3), (x - 3, y + 2), (x + 3, y + 2)];
                 let tile = map.tile_at(x, y);
@@ -293,76 +480,19 @@ impl Ground {
                 }
                 let base = self.color(x, y) & 0xFF_FFFF;
                 let warm = self.warm_at(x, y) > 128;
-                let (dark, light) = (shade(base, 84), shade(base, 118));
-                let lush = ((noise(x, y, 34, 66) - 0.3) * 130.0) as u32;
-                match tile {
-                    Tile::Bloom if roll < lush * 2 / 3 => {
-                        // Four petals; a different flower in every patch.
-                        let kind = (noise(x, y, 60, 64) * 3.0) as usize % 3;
-                        let petal = if warm {
-                            [0xFFF1DC, 0xFFE08E, 0xBFE8D0][kind]
-                        } else {
-                            [0xE9F6FF, 0xD9C2FF, 0xA8F6FF][kind]
-                        };
-                        self.put(x, y + 1, dark);
-                        for (dx, dy) in [(0, -1), (-1, 0), (1, 0)] {
-                            self.put(x + dx, y + dy, petal);
-                        }
-                        self.put(x, y, if warm { 0xE8703C } else { 0x5B7DB8 });
-                    }
-                    Tile::Moss | Tile::Bloom if roll < 8 + lush => {
-                        const GRASS: [&[(i32, i32)]; 4] = [
-                            &[(-2, -1), (-1, 0), (0, -2), (0, -1), (0, 0), (1, 0), (2, -1)],
-                            &[(0, 0), (0, -1), (2, 0), (2, -1), (2, -2), (4, 0)],
-                            &[(-1, -1), (0, 0), (1, -1), (1, -2)],
-                            &[(0, 0), (1, 0), (3, 1), (-2, 1)],
-                        ];
-                        const FROST: [&[(i32, i32)]; 2] =
-                            [&[(0, -2), (0, 2), (-2, 0), (2, 0), (0, 0)], &[(0, 0), (3, -1), (1, 2)]];
-                        let frost = !warm && r >> 22 & 1 == 0;
-                        let shape = match frost {
-                            true => FROST[(r >> 24) as usize % 2],
-                            false => GRASS[(r >> 24) as usize % 4],
-                        };
-                        for &(dx, dy) in shape {
-                            self.put(x + dx, y + dy, if dy < 0 || frost { light } else { dark });
-                        }
-                    }
-                    Tile::Sand if roll < 8 => {
-                        self.put(x, y, 0xFFFFFF);
-                        self.put(x + 1, y, if warm { 0xF08E86 } else { 0x86ADD8 });
-                        self.put(x, y + 1, dark);
-                    }
-                    Tile::Sand if roll < 30 => {
-                        self.put(x, y, dark);
-                        self.put(x + 1, y, dark);
-                    }
-                    _ => {}
-                }
+                draw_detail((x, y), r, (tile, 0), base, warm, |x, y, color| self.put(x, y, color));
             }
         }
     }
 
     /// Fallen petals under the trees, in the colour of the tree.
     fn drop_petals(&mut self, map: &Map) {
-        const PETALS: [[u32; 2]; 4] =
-            [[0xFFC2AC, 0xF29A92], [0xFFDD9E, 0xF4B46E], [0xDCC4F2, 0xB294DC], [0xB4E2BE, 0x74BE9E]];
         for (n, o) in map.objects.iter().enumerate() {
-            let (count, reach) = match o.kind {
-                Prop::CloudTree => (16 + o.look as i32 % 3 * 22, 16.0 + (o.look % 3) as f32 * 13.0),
-                Prop::Bush if o.look < 12 => (9, 17.0),
-                _ => continue,
-            };
-            for k in 0..count {
-                let r = hash(n as i32, k, 65);
-                let (a, far) = ((r % 628) as f32 / 100.0, ((r >> 10) % 100) as f32 / 100.0);
-                let far = far.sqrt() * reach;
-                let (x, y) = (o.x + (a.cos() * far) as i32, o.y + (a.sin() * far * 0.5) as i32 + 1);
+            for (x, y, color, other) in petals(o, n as i32) {
                 if matches!(map.tile_at(x, y), Tile::Moss | Tile::Bloom | Tile::Path) && self.color(x, y) >= OPAQUE {
-                    let petal = PETALS[o.look as usize / 3 % 4];
-                    self.put(x, y, petal[0]);
-                    if r >> 24 & 1 == 0 {
-                        self.put(x + 1, y, petal[1]);
+                    self.put(x, y, color);
+                    if let Some(other) = other {
+                        self.put(x + 1, y, other);
                     }
                 }
             }
@@ -371,32 +501,15 @@ impl Ground {
 
     fn lay_docks(&mut self, map: &Map) {
         let dock = |tx: i32, ty: i32| map.tile(tx, ty) == Tile::Dock;
-        let run = |tx: i32, ty: i32, dx: i32, dy: i32| {
-            (1..12).take_while(|n| dock(tx + dx * n, ty + dy * n)).count()
-        };
         for ty in 0..H {
             for tx in 0..W {
                 if !dock(tx, ty) {
                     continue;
                 }
-                let across = run(tx, ty, 1, 0) + run(tx, ty, -1, 0);
-                let down = run(tx, ty, 0, 1) + run(tx, ty, 0, -1);
-                let upright = across > down; // planks run up and down
-                for py in 0..TILE {
-                    for px in 0..TILE {
-                        let (x, y) = (tx * TILE + px, ty * TILE + py);
-                        let (along, over) = if upright { (x, y) } else { (y, x) };
-                        let plank = along.div_euclid(5);
-                        let warm = if self.warm_at(x, y) + bayer(x, y) * 6 > 176 { 256 } else { 0 };
-                        let wood = WOOD.at(hash(plank, 0, 71) as usize % 4, warm);
-                        let color = match along.rem_euclid(5) {
-                            0 => GAP.at(0, warm),
-                            1 => shade(wood, 113),
-                            _ if hash(over / 5, plank, 72) % 9 == 0 => shade(wood, 88),
-                            _ => wood,
-                        };
-                        self.put(x, y, color);
-                    }
+                let upright = is_upright(&dock, tx, ty);
+                for (x, y) in pixels(tx, ty) {
+                    let warm = if self.warm_at(x, y) + bayer(x, y) * 6 > 176 { 256 } else { 0 };
+                    self.put(x, y, plank(x, y, upright, warm));
                 }
                 self.finish_dock_edge(tx, ty, &dock);
             }
@@ -420,41 +533,16 @@ impl Ground {
     fn finish_dock_edge(&mut self, tx: i32, ty: i32, dock: &impl Fn(i32, i32) -> bool) {
         let (x0, y0) = (tx * TILE, ty * TILE);
         let warm = if self.warm_at(x0 + 8, y0 + 8) > 128 { 256 } else { 0 };
-        let wood = |n: usize| WOOD.at(n, warm);
-        for n in 0..TILE {
-            if !dock(tx - 1, ty) {
-                self.put(x0, y0 + n, shade(wood(3), 72));
-            }
-            if !dock(tx + 1, ty) {
-                self.put(x0 + TILE - 1, y0 + n, shade(wood(3), 72));
-            }
-            if !dock(tx, ty - 1) {
-                self.put(x0 + n, y0, shade(wood(2), 112));
-            }
-        }
+        draw_dock_edge(tx, ty, dock, warm, |x, y, color| self.put(x, y, color));
         if dock(tx, ty + 1) || self.color(x0 + 8, y0 + TILE + 2) >= OPAQUE {
             return;
         }
-        // The front face and the shadow it throws on the water.
-        for n in 0..TILE {
-            for dy in 0..4 {
-                let color = if dy == 0 { shade(wood(2), 108) } else { shade(wood(3), 78 - dy * 8) };
-                self.put(x0 + n, y0 + TILE + dy, color);
-            }
-            for dy in 4..11 {
-                let i = ((y0 + TILE + dy) * WORLD_W + x0 + n) as usize;
-                if let Some(px) = self.land.get_mut(i)
-                    && *px < OPAQUE
-                {
-                    *px = SHADED;
-                }
-            }
-        }
-        for x in [x0 + 1, x0 + TILE - 4] {
-            for dy in 4..9 {
-                for dx in 0..3 {
-                    self.put(x + dx, y0 + TILE + dy, shade(wood(3), 62 - dx * 8));
-                }
+        draw_dock_face(tx, ty, warm, |x, y, color| self.put(x, y, color));
+        for (x, y) in dock_shadow(tx, ty) {
+            if let Some(px) = self.land.get_mut((y * WORLD_W + x) as usize)
+                && *px < OPAQUE
+            {
+                *px = SHADED;
             }
         }
     }
@@ -475,3 +563,6 @@ impl Ground {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

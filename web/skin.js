@@ -162,6 +162,32 @@ const plate = () => art(40, 20, (box) => {
   for (const x of [2, 36]) { box(C.ink, x, 2, 2, 2); box(C.sun, x, 2); }
 });
 
+/** The top of the workbench: planks from edge to edge, with nails where two of
+ *  them meet. */
+const bench = () => art(160, 48, (box) => {
+  const rnd = dice(23);
+  for (const [n, meet] of [[0, 118], [1, 38]]) {
+    const y = n * 24;
+    box(C.wood, 0, y, 160, 24);
+    box(C.woodHi, 0, y, 160, 1);
+    box(C.woodLo, 0, y + 21, 160, 2);
+    box(C.woodDark, 0, y + 23, 160, 1);
+    for (let k = 0; k < 17; k++) box(rnd() < 0.72 ? "#C98760" : "#E6AC80", Math.floor(rnd() * 150), y + 3 + Math.floor(rnd() * 16), 3 + Math.floor(rnd() * 9), 1);
+    box(C.woodDark, meet, y, 1, 24);
+    box(C.woodHi, meet + 1, y + 1, 1, 20);
+    for (const x of [meet - 5, meet + 4]) for (const k of [4, 16]) { box(C.woodDark, x, y + k, 2, 2); box(C.cap, x, y + k); }
+  }
+});
+/** Its front edge, seen by whoever stands before it. */
+const benchEdge = () => art(80, 8, (box) => {
+  box(C.ink, 0, 0, 80, 1);
+  box(C.cap, 0, 1, 80, 1);
+  box(C.woodHi, 0, 2, 80, 3);
+  box(C.woodLo, 0, 5, 80, 2);
+  box(C.woodDark, 0, 7, 80, 1);
+  for (const [x, w] of [[7, 9], [30, 5], [51, 12], [70, 4]]) box(C.wood, x, 3, w, 1);
+});
+
 /** The book: a leather cover with golden corners around its pages. */
 const book = () => art(96, 96, (box) => {
   const cover = rounded(0, 0, 96, 96, 4);
@@ -314,7 +340,7 @@ const shades = {
 function pieces() {
   const all = {
     board: board(), sign: sign(), plate: plate(), book: book(), rope: ropeTile(), paper: paperTile(), dim: dim(),
-    corners: corners(), float: float(), tag: tag(),
+    corners: corners(), float: float(), tag: tag(), planks: bench(), "planks-edge": benchEdge(),
     charm: disc(30, { face: C.cap, hi: "#FFFAEC", lo: C.wood }), "charm-hover": disc(30, { face: "#FFF6D8", hi: "#FFFFFF", lo: C.wood }),
     porthole: disc(30, { face: "#BFD9F2", hi: "#E4F1FB", lo: "#8FA6DA" }, 1),
     slot: piece(20, 20, { r: 3, rim: C.paperDark, face: C.paperMid, hi: "#FFFAEC", lo: C.paperLo, sunken: true }),

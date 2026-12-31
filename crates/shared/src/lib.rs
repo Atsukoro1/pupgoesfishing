@@ -3,6 +3,8 @@
 
 pub mod chess;
 pub mod fish;
+pub mod hold;
+pub mod isle;
 pub mod look;
 pub mod map;
 pub mod proto;

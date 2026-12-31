@@ -13,6 +13,8 @@
 <link rel="stylesheet" href="creator.css">
 <link rel="stylesheet" href="toys.css">
 <link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="isles.css">
+<link rel="stylesheet" href="build.css">
 <script type="module" src="skin.js"></script>
 <script type="module" src="main.js"></script>
 </head>
@@ -25,18 +27,22 @@
   <div class="corner hang left">
     <div class="plate" id="clock" title="Time at the lake"><canvas width="36" height="16"></canvas><span></span></div>
     <div class="plate" id="coins" title="Your coins"><i class="icon" data-icon="coin"></i><span>0</span></div>
+    <div class="plate" id="fullness" title="How many things stand here, and how many there is room for"><i class="icon" data-icon="chest"></i><span></span></div>
   </div>
   <nav class="corner hang right">
     <button class="charm" data-open="creator" title="My pup (C)"><canvas width="28" height="28" id="myface"></canvas></button>
     <button class="charm" data-open="book" title="Fish book (B)"><i class="icon big" data-icon="book"></i></button>
     <button class="charm" data-open="toys" title="Toys (T)"><i class="icon big" data-icon="toys"></i></button>
     <button class="charm" data-open="people" title="Pups here (P)"><i class="icon big" data-icon="pups"></i><b id="online">1</b></button>
+    <button class="charm" data-open="isles" title="Isles (I)"><i class="icon big" data-icon="isle"></i></button>
     <button class="charm" id="mute" title="Sound on or off (M)" aria-pressed="false"><i class="icon big" data-icon="horn"></i></button>
     <button class="charm" data-open="options" title="Options and help (O)"><i class="icon big" data-icon="cog"></i></button>
+    <button class="charm" id="build" title="Build (H)" aria-pressed="false" hidden><i class="icon big" data-icon="workshop"></i></button>
   </nav>
   <div class="corner left" id="chat">
     <ol id="chatlog" aria-live="polite"></ol>
     <button type="button" class="chip2" id="newer" hidden>New messages</button>
+    <button type="button" class="tool" id="talk" title="Say something (Enter)"><i class="icon" data-icon="talk"></i></button>
     <div id="emotebar" hidden></div>
     <form autocomplete="off">
       <input id="say" maxlength="160" placeholder="Enter to chat" aria-label="Say something">
@@ -45,6 +51,7 @@
     </form>
   </div>
   <div id="asks"></div>
+  <div id="holds"></div>
   <p id="call" role="status"></p>
   <div class="corner right" id="actions">
     <p id="hint"></p>
@@ -56,10 +63,13 @@
   </div>
 </div>
 
+<section id="workbench" aria-label="Building" hidden></section>
+
 <div id="meet" role="dialog" aria-label="Together" hidden></div>
 
 <main id="start">
   <h1><span>Pup</span> <span>goes</span> <span>fishing</span></h1>
+  <p id="called" hidden><i class="icon" data-icon="letter"></i><span></span></p>
   <form id="join" autocomplete="off">
     <div id="startstage"><canvas width="96" height="66"></canvas></div>
     <div class="row centre" id="startlook">
@@ -81,6 +91,7 @@
 <dialog id="people" class="board" aria-label="Pups at the lake"></dialog>
 <dialog id="toys" class="board" aria-label="Toys"></dialog>
 <dialog id="toy" class="board" aria-label="Toy"></dialog>
+<dialog id="isles" class="board" aria-label="Isles"></dialog>
 <dialog id="options" class="board" aria-label="Options and help"></dialog>
 <dialog id="code" class="board" aria-label="Recovery code"></dialog>
 

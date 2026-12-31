@@ -296,7 +296,9 @@ figure canvas { width: 100px; height: 60px; }
 #meet header { display: flex; align-items: center; gap: 8px; margin: -4px 0 6px; }
 #meet header canvas { width: 42px; height: 42px; margin-right: 2px; }
 #meet header strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.deeds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.deeds { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+.deeds .slot { grid-column: span 2; }
+.deeds .slot.wide { grid-column: span 3; flex-direction: row; justify-content: center; gap: 12px; min-height: 46px; padding-top: 4px; padding-bottom: 8px; }
 .deeds canvas { width: 124px; height: 96px; margin: -8px 0 -2px; }
 .deeds kbd { position: absolute; right: -4px; top: -4px; }
 .deeds .slot:hover { transform: translateY(-2px); }
@@ -304,10 +306,20 @@ figure canvas { width: 100px; height: 60px; }
 #asks { position: absolute; left: 50%; bottom: calc(24px + var(--bottom)); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 10px; color: var(--ink); }
 .ask { display: flex; align-items: center; gap: 14px; padding: 10px 20px 14px 14px; border-image: var(--sheet) 6 fill / 12px; pointer-events: auto; animation: rise 0.3s steps(6); }
 .ask > canvas { flex: none; width: 124px; height: 96px; margin: -14px 0 0; }
+.ask > canvas.tall { width: 148px; height: 144px; margin: -34px 0 0; }
 .ask > div { display: flex; flex-direction: column; gap: 8px; }
 .ask button kbd { height: 24px; min-width: 22px; padding: 0 6px 4px; }
 .ask.mine { pointer-events: none; padding: 4px 18px 8px 10px; }
 .ask.mine canvas { width: 62px; height: 48px; margin: -4px 0 0; }
+.ask.mine canvas.tall { width: 74px; height: 72px; margin: -14px 0 0; }
+
+/* Who holds whom, for as long as it lasts. */
+#holds { position: absolute; left: 50%; top: calc(88px + var(--top)); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--ink); }
+.hold { display: flex; align-items: center; gap: 10px; padding: 4px 8px 8px 12px; border-image: var(--sheet) 6 fill / 12px; pointer-events: auto; animation: drop 0.24s steps(5); }
+.hold span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 300px; }
+.hold button { white-space: nowrap; }
+.hooked #holds { visibility: hidden; }
+body:has(.hold):not(:has(dialog:modal)) #toasts { top: calc(146px + var(--top)); }
 
 /* On small screens the menu is a sheet at the lower edge. */
 @media (max-width: 760px), (max-height: 520px) {
@@ -318,9 +330,10 @@ figure canvas { width: 100px; height: 60px; }
 }
 @media (max-height: 520px) {
   #meet { width: min(700px, calc(100vw / var(--zoom) - 12px)); }
-  .deeds { grid-template-columns: repeat(6, 1fr); }
+  .deeds { grid-template-columns: repeat(12, 1fr); }
+  .deeds .slot.wide { grid-column: span 6; }
 }
-@media (pointer: coarse) { .ask kbd { display: none; } }
+@media (pointer: coarse) { .ask kbd, .hold kbd { display: none; } }
 
 /* --- the start screen --- */
 
@@ -448,8 +461,20 @@ input[type="range"] { touch-action: pan-y; }
   #clock canvas { width: 36px; height: 16px; }
 }
 
-@media (max-width: 760px) and (orientation: portrait) {
-  .hang.right { flex-direction: column; top: 0; }
+/* On a small phone on its side there is only room for them below each other. */
+@media (max-width: 760px) and (max-height: 520px) and (orientation: landscape) {
+  .hang.left { flex-direction: column; gap: 0; }
+  #coins { margin-top: 0; }
+}
+
+/* Eight round buttons beside the clock and the coins. */
+@media (min-width: 761px) and (max-width: 1120px) and (orientation: landscape) {
+  .hang.right { gap: 0; }
+  .charm, .charm:active:not(:disabled), .charm[aria-pressed="true"] { width: 52px; min-height: 52px; }
+}
+
+@media (max-width: 1024px) and (orientation: portrait) {
+  .hang.right { flex-direction: column; top: 0; gap: 0; }
   .charm:nth-child(n) { --drop: 0px; }
   .charm:first-child { --drop: 14px; }
   .charm:not(:first-child)::before { display: none; }
@@ -461,7 +486,7 @@ input[type="range"] { touch-action: pan-y; }
   .hang { gap: 8px; }
   .plate { font-size: 16px; min-height: 40px; padding: 4px 12px 8px 8px; }
   #clock canvas { width: 36px; height: 16px; }
-  .charm, .charm:active:not(:disabled) { width: 52px; min-height: 52px; }
+  .charm, .charm:active:not(:disabled), .charm[aria-pressed="true"] { width: 52px; min-height: 52px; }
   #actions { bottom: calc(66px + var(--bottom)); right: 8px; }
   #chat { left: 10px; bottom: calc(10px + var(--bottom) + var(--keyboard, 0px)); width: calc(100vw - 20px); }
   /* Pull in and Sit stand on top of each other beside the large button. */
@@ -474,6 +499,11 @@ input[type="range"] { touch-action: pan-y; }
   #call { font-size: 16px; line-height: 20px; }
   .tool, #chat input, #emotebar button { min-height: 44px; }
   #asks { bottom: calc(200px + var(--bottom)); width: calc(100vw - 20px); }
+  /* Under the clock, and beside the round buttons. */
+  #holds { top: calc(64px + var(--top)); left: calc(8px + var(--left)); transform: none; align-items: flex-start; }
+  .hold { gap: 8px; padding-left: 8px; }
+  .hold span { max-width: calc(100vw - 208px); white-space: normal; overflow-wrap: anywhere; line-height: 18px; max-height: 54px; }
+  body:has(.hold):not(:has(dialog:modal)) #toasts { top: calc(132px + var(--top)); }
   /* The question says more than the hint in the same place. */
   body:has(.ask) #hint { visibility: hidden; }
   .catch em { transform: none; }
@@ -493,9 +523,11 @@ input[type="range"] { touch-action: pan-y; }
 
 /* A phone on its side: everything along the edges, in one row each. */
 @media (max-height: 520px) and (orientation: landscape) {
+  #holds { top: calc(58px + var(--top)); }
+  body:has(.hold):not(:has(dialog:modal)) #toasts { top: calc(112px + var(--top)); }
   .hang { gap: 6px; }
   .hang.right { flex-direction: row; gap: 2px; right: calc(8px + var(--right)); }
-  .charm, .charm:active:not(:disabled) { width: 48px; min-height: 48px; background-size: 48px 48px; }
+  .charm, .charm:active:not(:disabled), .charm[aria-pressed="true"] { width: 48px; min-height: 48px; background-size: 48px 48px; }
   .charm:nth-child(n) { --drop: 6px; }
   .charm::before { left: 20px; }
   .charm canvas { width: 42px; height: 42px; clip-path: circle(20px at 21px 21px); }

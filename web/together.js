@@ -1,8 +1,8 @@
-// High fives, kisses and the like: the menu that opens over a pup, and the
-// cards with which one pup asks another.
+// High fives, kisses, leashes and the like: the menu that opens over a pup, the
+// cards with which one pup asks another, and the signs of who holds whom.
 
 import { catalog, face, picture, pup } from "./wasm.js";
-import { $, el, icon, lower, offer, saved } from "./dom.js";
+import { $, el, icon, lower, offer, saved, toast } from "./dom.js";
 import { pump } from "./net.js";
 import * as sound from "./sound.js";
 import { once } from "./toys.js";
@@ -15,7 +15,11 @@ const WORDS = [
   [(who) => `${who} wants to boop your nose.`, (who) => `You want to boop ${who}.`, "Boop!"],
   [(who) => `${who} wants to pat your head.`, (who) => `You offered ${who} a head pat.`, "Pat me"],
   [(who) => `${who} asks you to dance.`, (who) => `You asked ${who} to dance.`, "Dance"],
+  [(who) => `${who} wants to put you on a leash.`, (who) => `You hold out a leash to ${who}.`, "Put it on"],
+  [(who) => `${who} wants to put you in a cage.`, (who) => `You asked ${who} into a cage.`, "Go in"],
 ];
+/** The two deeds that go on until somebody ends them. */
+const [LEASH, CAGE] = [6, 7];
 
 const menu = $("#meet");
 const cards = $("#asks");
@@ -23,7 +27,8 @@ const cards = $("#asks");
 /** Where the menu is a sheet at the lower edge instead of over the pup. */
 const narrow = matchMedia("(max-width: 760px), (max-height: 520px)");
 
-/** Set by main.js: { me, name(id), isMuted(id), mute(id), focus(), closeWindows() }. */
+/** Set by main.js: { me, name(id), isMuted(id), mute(id), focus(), closeWindows(), news(text),
+ *  more(id, hide) }, the last one for a button below the deeds. */
 let game;
 export function connect(it) { game = it; }
 
@@ -31,15 +36,18 @@ export function connect(it) { game = it; }
 let open = 0;
 export const isOpen = () => open > 0;
 
-/** The two pups in the picture play their part while `node` is pointed at. */
-function still(deed, id, node) {
-  const canvas = picture(pup.draw_deed(deed, id, -1), catalog.deedSize);
+/** The two pups in the picture play their part while `node` is pointed at.
+ *  `asked` if the other one began. */
+function still(deed, id, node, asked = 0) {
+  const size = catalog.deeds[deed][2];
+  const canvas = picture(pup.draw_deed(deed, id, -1, asked), size);
+  canvas.classList.toggle("tall", deed === CAGE);
   let since = 0;
   const step = () => {
     if (!since) return;
     const age = performance.now() - since;
     const lasts = catalog.deeds[deed][1];
-    const next = picture(pup.draw_deed(deed, id, Math.floor(age % (lasts + 500))), catalog.deedSize);
+    const next = picture(pup.draw_deed(deed, id, Math.floor(age % (lasts + 500)), asked), size);
     const c = canvas.getContext("2d");
     c.clearRect(0, 0, canvas.width, canvas.height);
     c.drawImage(next, 0, 0);
@@ -60,6 +68,7 @@ export function show(id) {
   const name = game.name(id);
   const muted = game.isMuted(id);
   const buttons = catalog.deeds.map(([label], n) => {
+    if (n >= LEASH) return holdButton(n, label, id);
     const button = el("button.slot", { type: "button", onclick: () => choose(n) });
     button.append(still(n, id, button).canvas, el("span", {}, label), el("kbd", {}, n + 1));
     return button;
@@ -72,9 +81,17 @@ export function show(id) {
       }, icon(muted ? "hush" : "horn")),
       el("button.tool.coral", { type: "button", "aria-label": "Close", onclick: hide }, icon("close"))),
     el("div.deeds", {}, buttons),
+    game.more(id, hide),
   );
   menu.hidden = false;
   place();
+}
+
+/** Leash and cage, or how to get rid of them if these two have one. */
+function holdButton(kind, label, id) {
+  const held = holding(id, kind);
+  return el(held ? "button.slot.wide.on" : "button.slot.wide", { type: "button", onclick: () => choose(kind) },
+    icon(kind === CAGE ? "cage" : "leash"), el("span", {}, held ? ending(held) : label), el("kbd", {}, kind + 1));
 }
 
 export function hide() {
@@ -105,7 +122,9 @@ export function choose(deed) {
   const id = open;
   once();
   hide();
-  pup.ask(id, deed);
+  const held = holding(id, deed);
+  if (held) pup.let_go(held.id);
+  else pup.ask(id, deed);
   pump();
   game.focus();
 }
@@ -121,7 +140,7 @@ export function onOffer({ from, to, deed }) {
   if (!mine && (game.isMuted(from) || saved.get("alone", false))) return answer(from, deed, false);
   const who = game.name(mine ? to : from) ?? "Somebody";
   const [theirs, ours, yes] = WORDS[deed];
-  const { canvas, begin } = still(deed, mine ? to : from);
+  const { canvas, begin } = still(deed, mine ? to : from, null, mine ? 0 : 1);
   const card = el(mine ? "div.ask.mine" : "div.ask", { role: mine ? "status" : "alertdialog", "aria-label": theirs(who) },
     canvas,
     el("div", {}, el("p", {}, mine ? ours(who) : theirs(who)),
@@ -169,13 +188,68 @@ export function reply(yes) {
   return !!first;
 }
 
+// --- leashes and cages ---------------------------------------------------------
+
+/** Who is held by whom, as far as this player is one of the two: by the pup
+ *  that is held, { id, by, kind, sign }. */
+const holds = new Map();
+
+/** What is between the player and another pup. */
+const holding = (id, kind) => [...holds.values()].find((h) => h.kind === kind && (h.id === id || h.by === id));
+
+const ending = ({ id, kind }) => (id === game.me() ? "Slip out" : kind === CAGE ? "Open it" : "Let go");
+
+export function onHeld({ id, by, kind, fresh }) {
+  const me = game.me();
+  if (id !== me && by !== me) return;
+  holds.get(id)?.sign.remove();
+  const mine = by === me;
+  const who = game.name(mine ? id : by) ?? "Somebody";
+  const cage = kind === CAGE;
+  const text = mine ? `${who} is ${cage ? "in your cage" : "on your leash"}` : `${cage ? "In" : "On"} ${who}'s ${cage ? "cage" : "leash"}`;
+  const hold = { id, by, kind };
+  hold.sign = el("div.hold", { role: "status" }, icon(cage ? "cage" : "leash"), el("span", {}, text),
+    el("button", { type: "button", onclick: () => { once(); pup.let_go(id); pump(); game.focus(); } }, ending(hold), el("kbd", {}, "L")));
+  holds.set(id, hold);
+  $("#holds").append(hold.sign);
+  if (open) show(open);
+  if (fresh && !mine) game.news(cage ? `${who} put you in a cage. You can slip out whenever you like.` : `${who} put you on a leash. You can slip out whenever you like.`);
+}
+
+export function onFreed({ id, by, kind, slipped }) {
+  const me = game.me();
+  holds.get(id)?.sign.remove();
+  if (!holds.delete(id)) return;
+  if (open) show(open);
+  const cage = kind === CAGE;
+  if (by === me && slipped) toast(`${game.name(id) ?? "Somebody"} slipped out of ${cage ? "your cage" : "your leash"}!`);
+  // From the leash straight into the cage is no freedom.
+  if (id === me && !slipped) setTimeout(() => holds.has(me) || toast(cage ? "The cage is open. You are free!" : "You are off the leash."), 200);
+}
+
+/** Ends what holds the player, or else what the player held last. */
+export function letGo() {
+  const last = holds.get(game.me()) ?? [...holds.values()].pop();
+  if (last) pup.let_go(last.id);
+}
+
+/** Whoever is muted does not hold the player any longer. */
+export function shun(id) {
+  if (holds.get(game.me())?.by === id) pup.let_go(game.me());
+}
+
 export function forget(id) {
   if (open === id) hide();
 }
 
 export function clear() {
   hide();
-  for (const { note } of asks) if (note) lower(note);
+  // Invitations to isles hang there too, and stay.
+  for (const { card, note } of asks) {
+    card.remove();
+    if (note) lower(note);
+  }
   asks.length = 0;
-  cards.replaceChildren();
+  holds.clear();
+  $("#holds").replaceChildren();
 }

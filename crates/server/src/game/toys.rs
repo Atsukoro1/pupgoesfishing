@@ -5,7 +5,6 @@ use super::Game;
 use pup_shared::map::Map;
 use pup_shared::proto::{Dir, Motion, Pose, ServerMsg};
 use pup_shared::toys::{Act, EMPTY, Outcome, Placed, State, TOY_SLOT};
-use std::collections::HashMap;
 
 /// No two toys lie closer together than this.
 const APART: i32 = 30;
@@ -18,6 +17,8 @@ const TOUCHING: f32 = 11.0;
 /// A toy, and how fast it rolls in pixels per tick.
 pub struct Out {
     pub toy: Placed,
+    /// The place where it is, as in `Session`.
+    pub place: u32,
     speed: (f32, f32),
     /// The exact place of a ball, which moves by parts of a pixel.
     at: (f32, f32),
@@ -65,8 +66,8 @@ fn ahead(dir: Dir) -> (f32, f32) {
     }
 }
 
-/// A free place for a toy near a pup, best next to it.
-fn place(map: &Map, others: &HashMap<u32, Out>, owner: u32, me: Motion, state: State) -> Option<Placed> {
+/// A free spot for a toy near a pup, best next to it.
+fn spot(map: &Map, others: &[&Placed], owner: u32, me: Motion, state: State) -> Option<Placed> {
     // Above or below a pup one of the two would hide the other.
     let first = match me.dir {
         Dir::Left => (-24.0, 1.0),
@@ -84,10 +85,8 @@ fn place(map: &Map, others: &HashMap<u32, Out>, owner: u32, me: Motion, state: S
     std::iter::once(first).chain(around).find_map(|(dx, dy)| {
         let (x, y) = (me.x as i32 + dx as i32, me.y as i32 + dy as i32);
         let clear = |(x, y)| map.walkable(x, y);
-        let crowded = others.values().any(|o| {
-            o.toy.owner != owner
-                && (o.toy.x as i32 - x).abs() < APART
-                && (o.toy.y as i32 - y).abs() < APART * 2 / 3
+        let crowded = others.iter().any(|o| {
+            o.owner != owner && (o.x as i32 - x).abs() < APART && (o.y as i32 - y).abs() < APART * 2 / 3
         });
         if crowded || !clear((x, y)) {
             return None;
@@ -103,8 +102,8 @@ fn place(map: &Map, others: &HashMap<u32, Out>, owner: u32, me: Motion, state: S
 impl Game {
     fn show_toy(&mut self, owner: u32) {
         if let Some(out) = self.toys.get(&owner) {
-            let msg = ServerMsg::Toy(out.toy.clone());
-            self.broadcast(&msg);
+            let (place, msg) = (out.place, ServerMsg::Toy(out.toy.clone()));
+            self.tell(place, &msg);
         }
     }
 
@@ -114,10 +113,11 @@ impl Game {
         if !s.owned.contains(&(TOY_SLOT, kind)) {
             return;
         }
-        match place(&self.map, &self.toys, id, s.motion, state) {
+        let place = s.place;
+        match spot(self.places.map(place), &self.toys_in(place), id, s.motion, state) {
             Some(toy) => {
                 let at = (toy.x as f32, toy.y as f32);
-                self.toys.insert(id, Out { toy, speed: (0.0, 0.0), at });
+                self.toys.insert(id, Out { toy, place, speed: (0.0, 0.0), at });
                 self.show_toy(id);
             }
             None => self.notice(id, "There is no room for it here. Try a more open place."),
@@ -125,15 +125,16 @@ impl Game {
     }
 
     pub(super) fn pack_toy(&mut self, owner: u32) {
-        if self.toys.remove(&owner).is_some() {
-            self.broadcast(&ServerMsg::ToyGone(owner));
+        if let Some(out) = self.toys.remove(&owner) {
+            self.tell(out.place, &ServerMsg::ToyGone(owner));
         }
     }
 
     pub(super) fn on_use_toy(&mut self, id: u32, owner: u32, act: Act) {
         let Some(s) = self.players.get(&id) else { return };
         let me = s.motion;
-        let Some(out) = self.toys.get_mut(&owner) else { return };
+        // Toys in other places are out of reach, whatever the browser says.
+        let Some(out) = self.toys.get(&owner).filter(|out| out.place == s.place) else { return };
         let near = out.toy.near((me.x as i32, me.y as i32));
         if !near && act != Act::Rise {
             return self.notice(id, "Go a little closer first.");
@@ -214,7 +215,8 @@ impl Game {
             if out.toy.state != State::Ball {
                 continue;
             }
-            let kicker = self.players.values().map(|s| s.motion).find(|m| {
+            let here = self.players.values().filter(|s| s.place == out.place);
+            let kicker = here.map(|s| s.motion).find(|m| {
                 m.pose == Pose::Walk
                     && (out.at.0 - m.x as f32).hypot(out.at.1 - m.y as f32) < TOUCHING
             });
@@ -222,16 +224,15 @@ impl Game {
                 out.kick(m, KICK);
             }
             if out.speed != (0.0, 0.0) {
-                out.roll(&self.map);
+                out.roll(self.places.map(out.place));
                 moved.push(*owner);
             }
         }
         moved.into_iter().for_each(|owner| self.show_toy(owner));
     }
 
-    /// For players who come later.
-    pub(super) fn toys_out(&self) -> Vec<ServerMsg> {
-        self.toys.values().map(|out| ServerMsg::Toy(out.toy.clone())).collect()
+    pub(super) fn toys_in(&self, place: u32) -> Vec<&Placed> {
+        self.toys.values().filter(|out| out.place == place).map(|out| &out.toy).collect()
     }
 }
 
@@ -283,7 +284,7 @@ mod tests {
         let mut a = join(&mut g, "", "Rex", T0);
         let b = join(&mut g, "", "Bára", T0);
         give(&mut g, a.id);
-        let spawn = g.map.spawn;
+        let spawn = g.places.lake.spawn;
         stand(&mut g, a.id, spawn);
         g.handle(a.id, ClientMsg::PutToy(BOOMBOX), T0);
         let toy = last_toy(&mut a);
@@ -377,7 +378,7 @@ mod tests {
             g.tick(now);
             let ball = &g.toys[&c.id].toy;
             let at = (ball.x as i32, ball.y as i32);
-            assert!(g.map.walkable(at.0, at.1), "{at:?}");
+            assert!(g.places.lake.walkable(at.0, at.1), "{at:?}");
             if now % 700 == 0 {
                 stand(&mut g, c.id, (at.0 - (now / 700 % 5) as i32 + 2, at.1 + 4));
                 g.players.get_mut(&c.id).unwrap().motion.pose = Pose::Walk;

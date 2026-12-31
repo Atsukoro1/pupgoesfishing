@@ -1,12 +1,13 @@
 //! What it looks like when two pups do something together: a little play for
 //! every deed, told by how long ago it began.
 
+use crate::art_hold;
 use crate::art_pup::{self, Act, Arm, Frame};
 use crate::canvas::Canvas;
 use pup_shared::look::Look;
 use pup_shared::map::hash;
 use pup_shared::proto::Dir;
-use pup_shared::together::{BOOP, DANCE, DEEDS, HIGH_FIVE, HUG, KISS, PAT};
+use pup_shared::together::{BOOP, CAGE, DANCE, DEEDS, HIGH_FIVE, HUG, KISS, LEASH, PAT};
 
 /// One of the two pups before the play begins.
 pub struct Actor<'a> {
@@ -14,6 +15,8 @@ pub struct Actor<'a> {
     /// Where its feet are, from left to right.
     pub x: i32,
     pub sits: bool,
+    /// The other one has to come all the way.
+    pub stays: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +40,8 @@ pub fn meets(deed: u8) -> i32 {
         HUG => 460,
         BOOP => 560,
         PAT => 420,
+        LEASH => 640,
+        CAGE => 820,
         _ => 240,
     }
 }
@@ -122,6 +127,37 @@ pub fn play(deed: u8, age: i32, pups: [&Actor; 2]) -> [Part; 2] {
             two = if on { happy } else { Act { blush: age > meet, ..act(Arm::Rest) } };
             art_pup::REACH + 3
         }
+        LEASH => {
+            // Around the neck, and then both are proud of it.
+            let arm = match age {
+                _ if (meet - 340..meet + 160).contains(&age) => Arm::Around,
+                _ => Arm::Rest,
+            };
+            let on = age >= meet && age < lasts - COME;
+            one = Act { eyes_shut: on && age > meet + 260, ..act(arm) };
+            two = Act { eyes_shut: on && age < meet + 420, blush: age >= meet, ..act(Arm::Rest) };
+            if on && age > meet + 420 {
+                lifts.1 = hop(age - meet - 420, 210, 3);
+            }
+            if on { 21 } else { art_pup::REACH + 4 }
+        }
+        CAGE => {
+            // A wave to the sky, and down it comes.
+            let after = age - meet;
+            let arm = match after {
+                _ if age < 160 => Arm::Rest,
+                _ if after < 0 => Arm::Cheer,
+                _ if after < 260 => Arm::Rest,
+                _ if age < lasts - COME => Arm::Wave(after / 200 % 2 == 0),
+                _ => Arm::Rest,
+            };
+            one = Act { eyes_shut: after > 260 && age < lasts - COME, ..act(arm) };
+            two = Act { eyes_shut: (0..240).contains(&after), blush: after > 240, ..act(Arm::Rest) };
+            if (0..260).contains(&after) {
+                lifts = (hop(after, 260, 2), hop(after, 260, 4));
+            }
+            31
+        }
         _ => {
             // Two bars of steps, a turn, and steps again.
             let beat = 350;
@@ -147,8 +183,13 @@ pub fn play(deed: u8, age: i32, pups: [&Actor; 2]) -> [Part; 2] {
     // Near the beginning and the end they are still at their own places.
     let near = age.min(lasts - age).clamp(0, COME);
     let gap = (b.x - a.x).abs() - apart;
-    let first = (gap * near / COME).div_euclid(2);
-    let second = gap * near / COME - first;
+    let whole = gap * near / COME;
+    let first = match (a.stays, b.stays) {
+        (true, false) => 0,
+        (false, true) => whole,
+        _ => whole.div_euclid(2),
+    };
+    let second = whole - first;
     let sway = sway * near / COME;
     let part = |act: Act, dir: Dir, shift: i32, lift: i32, sits: bool| Part {
         dir,
@@ -166,23 +207,46 @@ pub fn play(deed: u8, age: i32, pups: [&Actor; 2]) -> [Part; 2] {
 
 /// The size of a still.
 pub const STILL: (i32, i32) = (62, 48);
+/// A cage needs more room.
+const TALL: (i32, i32) = (74, 72);
+
+pub fn still_size(deed: u8) -> (i32, i32) {
+    if deed == CAGE { TALL } else { STILL }
+}
 /// So many moments tell the whole play on a sheet.
 pub const MOMENTS: i32 = 10;
 
 /// Two pups at one moment, without the world around them.
 pub fn still(deed: u8, age: Option<i32>, a: &Look, b: &Look) -> Canvas {
-    let mut c = Canvas::new(STILL.0, STILL.1);
+    let size = still_size(deed);
+    let mut c = Canvas::new(size.0, size.1);
     if deed as usize >= DEEDS.len() {
         return c;
     }
     let age = age.unwrap_or(meets(deed) + if deed == DANCE { 1000 } else { 330 });
-    let floor = STILL.1 - 4;
-    let (one, two) = (Actor { look: a, x: 20, sits: false }, Actor { look: b, x: 42, sits: false });
+    let cage = deed == CAGE;
+    let floor = size.1 - if cage { 10 } else { 4 };
+    let one = Actor { look: a, x: if cage { 18 } else { 20 }, sits: false, stays: false };
+    let two = Actor { look: b, x: if cage { 49 } else { 42 }, sits: false, stays: cage };
     let parts = play(deed, age, [&one, &two]);
     let mouth = |who: &Actor, part: &Part| (who.x + part.shift, floor - 13 - part.lift);
-    for (who, part) in [(&two, &parts[1]), (&one, &parts[0])] {
+    let since = age - meets(deed);
+    let bars = |c: &mut Canvas, front: bool| {
+        if let Some(lift) = art_hold::fall(since).filter(|_| cage) {
+            c.draw(&art_hold::cage(front), two.x - art_hold::FEET.0, floor - lift - art_hold::FEET.1, false);
+        }
+    };
+    bars(&mut c, false);
+    for (n, (who, part)) in [(&two, &parts[1]), (&one, &parts[0])].into_iter().enumerate() {
         let art = art_pup::draw(who.look, part.dir, part.frame, part.wag);
         c.draw(&art, who.x + part.shift - art_pup::FEET.0, floor - art_pup::FEET.1 - part.lift, false);
+        if n == 0 {
+            bars(&mut c, true);
+        }
+    }
+    if deed == LEASH && since >= 0 {
+        let end = |who: &Actor, part: &Part| art_hold::End { x: who.x + part.shift, y: floor, lift: part.lift, sits: false, dir: part.dir };
+        art_hold::bind(&mut c, end(&one, &parts[0]), end(&two, &parts[1]), art_hold::tint(a));
     }
     sparkle(&mut c, deed, age, mouth(&one, &parts[0]), mouth(&two, &parts[1]));
     c
@@ -216,6 +280,22 @@ pub fn sparkle(c: &mut Canvas, deed: u8, age: i32, left: (i32, i32), right: (i32
             rising(c, right, since, lasts - 600, 3, 22, |c, x, y, n| {
                 if n % 2 == 0 { heart(c, x, y, 0) } else { star(c, x, y, 0xFFE9A0) }
             });
+        }
+        LEASH => burst(c, (right.0, right.1 + 1), since, 6, 11, &[0xFFE08A, 0xFFFFFF]),
+        CAGE => {
+            // Dust to both sides, then a small heart: no hard feelings.
+            if since < 380 {
+                let far = 24 + since / 30;
+                for (n, up) in [(0, 0), (1, 3), (2, -1)] {
+                    let size = 3 - since / 130;
+                    for side in [-1, 1] {
+                        c.ellipse((right.0 + side * (far + n * 4)) as f32, (right.1 + 13 - up - since / 90) as f32, size as f32, size as f32 * 0.8, 0xFFF1E0);
+                    }
+                }
+            }
+            if since > 420 {
+                rising(c, left, since - 420, lasts - meets(deed) - 900, 2, 14, |c, x, y, _| heart(c, x, y, 0));
+            }
         }
         _ => rising(c, middle, since, lasts - 500, 6, 52, |c, x, y, n| note(c, x, y, n)),
     }
@@ -305,6 +385,8 @@ pub fn icon(deed: u8) -> &'static [&'static str] {
         HUG => &["tt...kk", "tt...kk", ".trrrk.", "ttrrrkk", "tttrkkk", ".tt.kk.", ".tt.kk."],
         BOOP => &["..kkk..", ".kkkkk.", ".kwkkk.", "..kkk..", "...k...", ".k.k.k.", "..k.k.."],
         PAT => &["...ttt.", "..ttttt", ".o.ttt.", ".......", "..kkk..", ".kkkkk.", ".kkkkk."],
+        LEASH => &[".ggg...", "g...g..", "g...g..", ".ggg...", "...g...", "....g.g", ".....g."],
+        CAGE => &["...g...", "..ggg..", ".g.g.g.", "g..g..g", "g..g..g", "g..g..g", "ggggggg"],
         _ => &["...nnnn", "...n..n", "...n..n", "...n..n", ".nnnnnn", "nnnnnn.", ".n..n.."],
     }
 }
@@ -318,8 +400,8 @@ mod tests {
         let look = Look::default();
         for (deed, it) in DEEDS.iter().enumerate() {
             for (from, to) in [(100, 122), (122, 100), (100, 114), (134, 100)] {
-                let a = Actor { look: &look, x: from, sits: false };
-                let b = Actor { look: &look, x: to, sits: true };
+                let a = Actor { look: &look, x: from, sits: false, stays: false };
+                let b = Actor { look: &look, x: to, sits: true, stays: false };
                 let mut last = [0, 0];
                 for age in 0..=it.lasts_ms as i32 {
                     let parts = play(deed as u8, age, [&a, &b]);
@@ -340,7 +422,7 @@ mod tests {
     #[test]
     fn whoever_asks_from_the_right_does_the_same_mirrored() {
         let look = Look::default();
-        let (a, b) = (Actor { look: &look, x: 100, sits: false }, Actor { look: &look, x: 122, sits: false });
+        let (a, b) = (Actor { look: &look, x: 100, sits: false, stays: false }, Actor { look: &look, x: 122, sits: false, stays: false });
         let there = play(KISS, 1100, [&a, &b]);
         let back = play(KISS, 1100, [&b, &a]);
         assert_eq!((there[0].dir, there[1].dir), (Dir::Right, Dir::Left));

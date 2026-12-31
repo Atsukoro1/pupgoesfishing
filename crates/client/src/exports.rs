@@ -9,10 +9,11 @@ use crate::art_toys::{self, Moment};
 use crate::canvas::Canvas;
 use crate::deeds;
 use crate::dice;
-use crate::scene::WALKER;
+use crate::scene::{WALKER, sample};
 use pup_shared::fish;
+use pup_shared::isle::{CLIMATES, GROUPS, ISLE_SLOT, ITEMS, Item, LAND_SLOT, LEVELS, MAX_THINGS, MAX_TITLE_CHARS, Make, shows_fish};
 use pup_shared::look::{Look, MARK_COLORS, PARTS, SLOT_NAMES, SLOTS, Slot, items, part, presets, slot};
-use pup_shared::proto::Dir;
+use pup_shared::proto::{Dir, Goal, Trust};
 use pup_shared::rng::Rng;
 use pup_shared::together::DEEDS;
 use pup_shared::toys::{Act, Board, FOUR_W, Four, State, TAPES, TOYS};
@@ -258,13 +259,21 @@ pub extern "C" fn neighbour() -> u32 {
     page(|p| p.app.neighbour().unwrap_or(0))
 }
 
-/// A picture of the player doing something with another pup, `age`
-/// milliseconds after the beginning, or at its best moment.
+/// Lets a pup off the leash or out of the cage, also the player's own.
 #[unsafe(no_mangle)]
-pub extern "C" fn draw_deed(deed: u32, id: u32, age: i32) -> usize {
+pub extern "C" fn let_go(id: u32) {
+    page(|p| p.app.let_go(id));
+}
+
+/// A picture of the player doing something with another pup, `age`
+/// milliseconds after the beginning, or at its best moment. `asked` if the
+/// other one began.
+#[unsafe(no_mangle)]
+pub extern "C" fn draw_deed(deed: u32, id: u32, age: i32, asked: u32) -> usize {
     page(|p| {
         let (me, other) = (p.app.my_look(), p.app.look_of(id).unwrap_or_default());
-        picture(&deeds::still(deed as u8, (age >= 0).then_some(age), &me, &other))
+        let (one, two) = if asked != 0 { (other, me) } else { (me, other) };
+        picture(&deeds::still(deed as u8, (age >= 0).then_some(age), &one, &two))
     })
 }
 
@@ -374,6 +383,171 @@ pub extern "C" fn draw_toy(kind: u32) -> usize {
     }
     let now = Moment { clock: 0, age: 9.0, turned: 0.5 };
     picture(&art_toys::draw(&state, now))
+}
+
+// --- isles -------------------------------------------------------------------
+
+/// The size of the pictures of things to build with.
+pub const ITEM_SIZE: (i32, i32) = sample::SIZE;
+
+/// Goes to the isle of the pup with this `who`, or to the lake for 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn travel(who: u32) {
+    page(|p| p.app.travel(if who == 0 { Goal::Lake } else { Goal::Isle(who) }));
+}
+
+/// Goes where an invitation link leads to. The buffer holds its code.
+#[unsafe(no_mangle)]
+pub extern "C" fn follow_link(len: usize) {
+    let link = text(len);
+    page(|p| p.app.travel(Goal::Link(link)));
+}
+
+/// Names the own isle, and opens it for everybody or closes it.
+#[unsafe(no_mangle)]
+pub extern "C" fn set_isle(open: u32, len: usize) {
+    let title = text(len);
+    page(|p| p.app.set_isle(&title, open != 0));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn invite(who: u32) {
+    page(|p| p.app.invite(who));
+}
+
+/// 0 takes the key to the own isle away, 1 lets a pup come, 2 also build, and 3
+/// sends it away until it is asked to come again.
+#[unsafe(no_mangle)]
+pub extern "C" fn set_trust(who: u32, trust: u32) {
+    let trust = [Trust::None, Trust::Visit, Trust::Build, Trust::Away][trust.min(3) as usize];
+    page(|p| p.app.set_trust(who, trust));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn new_link() {
+    page(|p| p.app.new_link());
+}
+
+/// The answer is an `isles` event.
+#[unsafe(no_mangle)]
+pub extern "C" fn ask_isles() {
+    page(|p| p.app.ask_isles());
+}
+
+/// Begins or ends building.
+#[unsafe(no_mangle)]
+pub extern "C" fn build(on: u32) {
+    page(|p| p.app.build(on != 0));
+}
+
+/// 0 the hand picks and moves things, 1 puts down what is held, 2 takes away,
+/// 3 moves the door.
+#[unsafe(no_mangle)]
+pub extern "C" fn build_tool(tool: u32) {
+    page(|p| p.app.build_tool(tool));
+}
+
+/// What tool 1 puts down: a row of the catalogue, one of its looks, whether
+/// it is turned round, and the fish it shows, 65535 for none.
+#[unsafe(no_mangle)]
+pub extern "C" fn build_item(row: u32, look: u32, flip: u32, fish: u32) {
+    page(|p| p.app.build_item(row, look, flip != 0, fish));
+}
+
+/// How many tiles wide the ground is painted and cleared, 1 to 3.
+#[unsafe(no_mangle)]
+pub extern "C" fn build_brush(wide: u32) {
+    page(|p| p.app.build_brush(wide));
+}
+
+/// The mouse is over this point of the screen.
+#[unsafe(no_mangle)]
+pub extern "C" fn build_point(x: f32, y: f32) {
+    page(|p| p.app.build_point(Some((x, y))));
+}
+
+/// The mouse has left the world.
+#[unsafe(no_mangle)]
+pub extern "C" fn build_leave() {
+    page(|p| p.app.build_point(None));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn build_press(x: f32, y: f32) {
+    page(|p| p.app.build_press(x, y));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn build_drag(x: f32, y: f32) {
+    page(|p| p.app.build_drag(x, y));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn build_release() {
+    page(|p| p.app.build_release());
+}
+
+/// Forgets the stroke or the move that has begun.
+#[unsafe(no_mangle)]
+pub extern "C" fn build_cancel() {
+    page(|p| p.app.build_cancel());
+}
+
+/// Moves the view by pixels of the art.
+#[unsafe(no_mangle)]
+pub extern "C" fn build_pan(dx: f32, dy: f32) {
+    page(|p| p.app.build_pan(dx, dy));
+}
+
+/// Turns round what is picked, or else what is held.
+#[unsafe(no_mangle)]
+pub extern "C" fn build_turn() {
+    page(|p| p.app.build_turn());
+}
+
+/// Gives the picked thing another look.
+#[unsafe(no_mangle)]
+pub extern "C" fn build_look(look: u32) {
+    page(|p| p.app.build_look(look));
+}
+
+/// Shows another fish in the picked thing.
+#[unsafe(no_mangle)]
+pub extern "C" fn build_fish(fish: u32) {
+    page(|p| p.app.build_fish(fish));
+}
+
+/// Takes the picked thing away.
+#[unsafe(no_mangle)]
+pub extern "C" fn build_take() {
+    page(|p| p.app.build_take());
+}
+
+/// Holds another one like the picked thing.
+#[unsafe(no_mangle)]
+pub extern "C" fn build_copy() {
+    page(|p| p.app.build_copy());
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn build_undo() {
+    page(|p| p.app.build_undo());
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn build_redo() {
+    page(|p| p.app.build_redo());
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn build_climate(n: u32) {
+    page(|p| p.app.build_climate(n));
+}
+
+/// A picture of something to build with.
+#[unsafe(no_mangle)]
+pub extern "C" fn draw_item(row: u32, look: u32) -> usize {
+    page(|p| picture(&p.app.scene.draw_item(row as usize, look as usize)))
 }
 
 // --- the pup creator ---------------------------------------------------------
@@ -551,12 +725,28 @@ pub extern "C" fn catalog() -> usize {
         format!("[{},{},{verse},{}]", json(c.title), json(c.home), c.mascot)
     });
     let toys = TOYS.iter().map(|t| format!("[{},{},{}]", json(t.name), t.price, json(t.about)));
-    let deeds = DEEDS.iter().map(|d| format!("[{},{}]", json(d.name), d.lasts_ms));
+    let deeds = DEEDS.iter().enumerate().map(|(n, d)| {
+        let (w, h) = deeds::still_size(n as u8);
+        format!("[{},{},[{w},{h}]]", json(d.name), d.lasts_ms)
+    });
+    let made = |i: &Item| match i.make {
+        Make::Ground(_) => "ground",
+        Make::Wall(_) => "wall",
+        Make::Thing(kind) if shows_fish(kind) => "fish",
+        Make::Thing(_) => "thing",
+    };
+    let isle = format!(
+        "{{\"items\":{},\"groups\":{},\"levels\":{},\"climates\":{},\"itemSize\":[{},{}],\"itemSlot\":{ISLE_SLOT},\"landSlot\":{LAND_SLOT},\"maxThings\":{MAX_THINGS},\"maxTitle\":{MAX_TITLE_CHARS}}}",
+        join(ITEMS.iter().map(|i| format!("[{},{},{},{},\"{}\"]", json(i.name), i.price, i.group, i.looks, made(i))).collect()),
+        join(GROUPS.iter().map(|g| json(g)).collect()),
+        join(LEVELS.iter().map(|l| format!("[{},{},{},{}]", json(l.name), l.price, l.size.0, l.size.1)).collect()),
+        join(CLIMATES.iter().map(|c| json(c.0)).collect()),
+        ITEM_SIZE.0, ITEM_SIZE.1,
+    );
     let all = format!(
-        "{{\"chapters\":{},\"deeds\":{},\"deedSize\":[{},{}],\"toys\":{},\"tapes\":{},\"voices\":{},\"toySize\":[{},{}],\"parts\":{},\"slots\":{},\"presets\":{},\"marks\":{},\"fish\":{},\"pup\":[{},{}],\"walker\":[{},{}],\"fishSize\":[{},{}]}}",
+        "{{\"isle\":{isle},\"chapters\":{},\"deeds\":{},\"toys\":{},\"tapes\":{},\"voices\":{},\"toySize\":[{},{}],\"parts\":{},\"slots\":{},\"presets\":{},\"marks\":{},\"fish\":{},\"pup\":[{},{}],\"walker\":[{},{}],\"fishSize\":[{},{}]}}",
         join(chapters.collect()),
         join(deeds.collect()),
-        deeds::STILL.0, deeds::STILL.1,
         join(toys.collect()),
         join(TAPES.iter().map(|t| json(t)).collect()),
         join(KINDS.iter().map(|k| json(k)).collect()),

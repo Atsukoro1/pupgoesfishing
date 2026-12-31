@@ -2,13 +2,15 @@
 //! binary frame, a tag byte followed by little-endian fields.
 
 use crate::chess::{CHESS_BYTES, Chess};
+use crate::hold::is_hold;
+use crate::isle::{Edit, MAX_TILES, Thing};
 use crate::look::{LOOK_BYTES, Look};
 use crate::together::DEEDS;
 use crate::toys::{self, Act, Board, FOUR_H, FOUR_W, Four, Outcome, Placed, State, TAPES, Table};
 use crate::voice::{VOICE_BYTES, Voice};
 
 /// Raise this whenever a message changes. Old clients are asked to reload.
-pub const VERSION: u8 = 4;
+pub const VERSION: u8 = 6;
 pub const MAX_NAME_CHARS: usize = 16;
 pub const MAX_CHAT_CHARS: usize = 160;
 /// Largest frame the server accepts from a browser.
@@ -62,6 +64,60 @@ pub struct LogEntry {
     pub shinies: u16,
 }
 
+/// Where a pup wants to go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Goal {
+    Lake,
+    /// The isle of the pup with this `who`, also the player's own.
+    Isle(u32),
+    /// The isle that an invitation link leads to.
+    Link(String),
+}
+
+/// What a guest of an isle may do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Trust {
+    /// Not a guest, or no longer.
+    #[default]
+    None,
+    /// May come at any time.
+    Visit,
+    /// May come and build.
+    Build,
+    /// Was sent away, and may not even come through an open door or with the
+    /// link.
+    Away,
+}
+
+impl Trust {
+    pub fn has_key(self) -> bool {
+        matches!(self, Trust::Visit | Trust::Build)
+    }
+}
+
+/// Somebody the owner of an isle knows or may invite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Friend {
+    pub who: u32,
+    pub name: String,
+    pub trust: Trust,
+    /// Where the pup is now: 0 at the lake, else the `who` of the isle's
+    /// owner. `None` while it is not in the game.
+    pub at: Option<u32>,
+}
+
+/// An isle that the player may visit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Host {
+    pub who: u32,
+    pub name: String,
+    pub title: String,
+    /// How many pups are there now.
+    pub pups: u8,
+    /// Open to everybody, or only to guests such as this player.
+    pub open: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientMsg {
     /// `code` is the recovery code, empty for a new player.
@@ -90,6 +146,22 @@ pub enum ClientMsg {
     Offer { to: u32, deed: u8 },
     /// Accepts or turns down what a pup asked for.
     Answer { from: u32, deed: u8, yes: bool },
+    Travel(Goal),
+    /// Changes the isle where the player is.
+    Build(Edit),
+    /// Names the own isle and opens or closes it for everybody.
+    SetIsle { title: String, open: bool },
+    /// Asks a pup that is in the game to come to the own isle.
+    Invite { who: u32 },
+    /// Changes what somebody may do on the own isle.
+    SetTrust { who: u32, trust: Trust },
+    /// Makes the old invitation link useless and asks for a new one.
+    NewLink,
+    /// Asks for `ServerMsg::Isles`.
+    AskIsles,
+    /// Lets a pup off the leash or out of the cage: the one who holds it, or
+    /// the pup itself.
+    Free(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +197,9 @@ pub enum ServerMsg {
     Weather { raining: bool },
     /// A short message for this player only.
     Notice(String),
+    /// The same, but about something that the pup `who` did. Nobody hears it
+    /// from a pup they have muted.
+    NoticeOf { who: u32, text: String },
     /// A toy was taken out, or something about it changed.
     Toy(Placed),
     ToyGone(u32),
@@ -134,6 +209,38 @@ pub enum ServerMsg {
     OfferOver { from: u32, to: u32 },
     /// Two pups do something together: `a` asked, and stands there now.
     Together { a: u32, b: u32, deed: u8, at: Motion },
+    /// The player arrives somewhere. Everybody and everything that was around
+    /// is gone; who and what is here follows.
+    Place {
+        /// The `who` of the isle's owner, 0 at the lake.
+        owner: u32,
+        name: String,
+        title: String,
+        /// Whether the player may build here.
+        build: bool,
+        /// `Isle::to_bytes`, empty at the lake.
+        isle: Vec<u8>,
+    },
+    /// The isle was changed, by the pup with this id or by the server (0).
+    Built { by: u32, edit: Edit },
+    /// What was sent last with `ClientMsg::Build` was not possible.
+    NotBuilt(String),
+    /// The rows of `isle::ITEMS` that the owner of this isle has bought, which
+    /// everybody who builds here can use.
+    Stock(Vec<u8>),
+    /// Whether the player may build here was changed.
+    MayBuild(bool),
+    /// A pup asks the player to come to its isle.
+    Invited { who: u32, name: String, title: String },
+    /// The own isle, and where the player may go.
+    Isles { title: String, open: bool, link: String, friends: Vec<Friend>, hosts: Vec<Host> },
+    /// The pup `id` is on the leash or in the cage of `by`. `new` if it
+    /// happens right now.
+    Held { id: u32, by: u32, kind: u8, new: bool },
+    /// It is free again. `slipped` if it freed itself.
+    Freed { id: u32, slipped: bool },
+    /// The leash pulls this player here.
+    Pulled(Motion),
 }
 
 /// Removes control characters and extra spaces and limits the length.
@@ -198,6 +305,30 @@ impl Out {
             Act::GiveUp => [6, 0, 0, 0],
         };
         self.u8(tag).u8(a).u8(b).u8(c)
+    }
+    fn bytes(self, v: &[u8]) -> Self {
+        let mut out = self.u32(v.len() as u32);
+        out.0.extend(v);
+        out
+    }
+    fn tiles(self, tiles: &[(u8, u8, u8)]) -> Self {
+        self.list(tiles, |o, t| o.u8(t.0).u8(t.1).u8(t.2))
+    }
+    fn thing(mut self, thing: &Thing) -> Self {
+        thing.write(&mut self.0);
+        self
+    }
+    fn edit(self, edit: &Edit) -> Self {
+        match edit {
+            Edit::Ground(tiles) => self.u8(0).tiles(tiles),
+            Edit::Walls(tiles) => self.u8(1).tiles(tiles),
+            Edit::Put(thing) => self.u8(2).thing(thing),
+            Edit::Change(thing) => self.u8(3).thing(thing),
+            Edit::Take(id) => self.u8(4).u16(*id),
+            Edit::Door(x, y) => self.u8(5).u16(*x).u16(*y),
+            Edit::Climate(n) => self.u8(6).u8(*n),
+            Edit::Grow(n) => self.u8(7).u8(*n),
+        }
     }
     fn toy(self, toy: &Placed) -> Self {
         let out = self.u32(toy.owner).u16(toy.x).u16(toy.y).u8(toy.state.kind());
@@ -295,6 +426,9 @@ impl In<'_> {
     fn deed(&mut self) -> Option<u8> {
         self.u8().filter(|d| (*d as usize) < DEEDS.len())
     }
+    fn hold(&mut self) -> Option<u8> {
+        self.u8().filter(|d| is_hold(*d))
+    }
     /// A number below `limit` that may be missing.
     fn maybe(&mut self, limit: usize) -> Option<Option<u8>> {
         match self.u8()? {
@@ -312,6 +446,40 @@ impl In<'_> {
             4 => Act::Play(a, b, c),
             5 => Act::Restart,
             6 => Act::GiveUp,
+            _ => return None,
+        })
+    }
+    fn blob(&mut self) -> Option<Vec<u8>> {
+        let len = self.u32()? as usize;
+        let (head, rest) = self.0.split_at_checked(len)?;
+        self.0 = rest;
+        Some(head.to_vec())
+    }
+    fn trust(&mut self) -> Option<Trust> {
+        match self.u8()? {
+            0 => Some(Trust::None),
+            1 => Some(Trust::Visit),
+            2 => Some(Trust::Build),
+            3 => Some(Trust::Away),
+            _ => None,
+        }
+    }
+    fn tiles(&mut self) -> Option<Vec<(u8, u8, u8)>> {
+        self.list(|r| Some((r.u8()?, r.u8()?, r.u8()?))).filter(|t| t.len() <= MAX_TILES)
+    }
+    fn thing(&mut self) -> Option<Thing> {
+        Thing::read(&self.bytes::<{ Thing::BYTES }>()?)
+    }
+    fn edit(&mut self) -> Option<Edit> {
+        Some(match self.u8()? {
+            0 => Edit::Ground(self.tiles()?),
+            1 => Edit::Walls(self.tiles()?),
+            2 => Edit::Put(self.thing()?),
+            3 => Edit::Change(self.thing()?),
+            4 => Edit::Take(self.u16()?),
+            5 => Edit::Door(self.u16()?, self.u16()?),
+            6 => Edit::Climate(self.u8()?),
+            7 => Edit::Grow(self.u8()?),
             _ => return None,
         })
     }
@@ -386,6 +554,16 @@ impl ClientMsg {
             Self::UseToy { owner, act } => Out::tag(14).u32(*owner).act(*act),
             Self::Offer { to, deed } => Out::tag(15).u32(*to).u8(*deed),
             Self::Answer { from, deed, yes } => Out::tag(16).u32(*from).u8(*deed).u8(*yes as u8),
+            Self::Travel(Goal::Lake) => Out::tag(17).u8(0),
+            Self::Travel(Goal::Isle(who)) => Out::tag(17).u8(1).u32(*who),
+            Self::Travel(Goal::Link(link)) => Out::tag(17).u8(2).str(link),
+            Self::Build(edit) => Out::tag(18).edit(edit),
+            Self::SetIsle { title, open } => Out::tag(19).str(title).u8(*open as u8),
+            Self::Invite { who } => Out::tag(20).u32(*who),
+            Self::SetTrust { who, trust } => Out::tag(21).u32(*who).u8(*trust as u8),
+            Self::NewLink => Out::tag(22),
+            Self::AskIsles => Out::tag(23),
+            Self::Free(id) => Out::tag(24).u32(*id),
         }
         .0
     }
@@ -411,6 +589,19 @@ impl ClientMsg {
             14 => Self::UseToy { owner: r.u32()?, act: r.act()? },
             15 => Self::Offer { to: r.u32()?, deed: r.deed()? },
             16 => Self::Answer { from: r.u32()?, deed: r.u8()?, yes: r.bool()? },
+            17 => Self::Travel(match r.u8()? {
+                0 => Goal::Lake,
+                1 => Goal::Isle(r.u32()?),
+                2 => Goal::Link(r.str()?),
+                _ => return None,
+            }),
+            18 => Self::Build(r.edit()?),
+            19 => Self::SetIsle { title: r.str()?, open: r.bool()? },
+            20 => Self::Invite { who: r.u32()? },
+            21 => Self::SetTrust { who: r.u32()?, trust: r.trust()? },
+            22 => Self::NewLink,
+            23 => Self::AskIsles,
+            24 => Self::Free(r.u32()?),
             _ => return None,
         };
         r.end(msg)
@@ -454,11 +645,31 @@ impl ServerMsg {
             Self::Emote { id, emote } => Out::tag(13).u32(*id).u8(*emote),
             Self::Weather { raining } => Out::tag(14).u8(*raining as u8),
             Self::Notice(text) => Out::tag(15).str(text),
+            Self::NoticeOf { who, text } => Out::tag(31).u32(*who).str(text),
             Self::Toy(toy) => Out::tag(16).toy(toy),
             Self::ToyGone(owner) => Out::tag(17).u32(*owner),
             Self::Offer { from, to, deed } => Out::tag(18).u32(*from).u32(*to).u8(*deed),
             Self::OfferOver { from, to } => Out::tag(19).u32(*from).u32(*to),
             Self::Together { a, b, deed, at } => Out::tag(20).u32(*a).u32(*b).u8(*deed).motion(at),
+            Self::Place { owner, name, title, build, isle } => {
+                Out::tag(21).u32(*owner).str(name).str(title).u8(*build as u8).bytes(isle)
+            }
+            Self::Built { by, edit } => Out::tag(22).u32(*by).edit(edit),
+            Self::NotBuilt(why) => Out::tag(23).str(why),
+            Self::Stock(rows) => Out::tag(30).bytes(rows),
+            Self::MayBuild(may) => Out::tag(24).u8(*may as u8),
+            Self::Invited { who, name, title } => Out::tag(25).u32(*who).str(name).str(title),
+            Self::Isles { title, open, link, friends, hosts } => Out::tag(26)
+                .str(title)
+                .u8(*open as u8)
+                .str(link)
+                .list(friends, |o, f| {
+                    o.u32(f.who).str(&f.name).u8(f.trust as u8).u8(f.at.is_some() as u8).u32(f.at.unwrap_or(0))
+                })
+                .list(hosts, |o, h| o.u32(h.who).str(&h.name).str(&h.title).u8(h.pups).u8(h.open as u8)),
+            Self::Held { id, by, kind, new } => Out::tag(27).u32(*id).u32(*by).u8(*kind).u8(*new as u8),
+            Self::Freed { id, slipped } => Out::tag(28).u32(*id).u8(*slipped as u8),
+            Self::Pulled(m) => Out::tag(29).motion(m),
         }
         .0
     }
@@ -510,11 +721,34 @@ impl ServerMsg {
             13 => Self::Emote { id: r.u32()?, emote: r.u8()? },
             14 => Self::Weather { raining: r.bool()? },
             15 => Self::Notice(r.str()?),
+            31 => Self::NoticeOf { who: r.u32()?, text: r.str()? },
             16 => Self::Toy(r.toy()?),
             17 => Self::ToyGone(r.u32()?),
             18 => Self::Offer { from: r.u32()?, to: r.u32()?, deed: r.deed()? },
             19 => Self::OfferOver { from: r.u32()?, to: r.u32()? },
             20 => Self::Together { a: r.u32()?, b: r.u32()?, deed: r.deed()?, at: r.motion()? },
+            21 => Self::Place { owner: r.u32()?, name: r.str()?, title: r.str()?, build: r.bool()?, isle: r.blob()? },
+            22 => Self::Built { by: r.u32()?, edit: r.edit()? },
+            23 => Self::NotBuilt(r.str()?),
+            24 => Self::MayBuild(r.bool()?),
+            30 => Self::Stock(r.blob()?),
+            25 => Self::Invited { who: r.u32()?, name: r.str()?, title: r.str()? },
+            26 => Self::Isles {
+                title: r.str()?,
+                open: r.bool()?,
+                link: r.str()?,
+                friends: r.list(|r| {
+                    let (who, name, trust) = (r.u32()?, r.str()?, r.trust()?);
+                    let (here, at) = (r.bool()?, r.u32()?);
+                    Some(Friend { who, name, trust, at: here.then_some(at) })
+                })?,
+                hosts: r.list(|r| {
+                    Some(Host { who: r.u32()?, name: r.str()?, title: r.str()?, pups: r.u8()?, open: r.bool()? })
+                })?,
+            },
+            27 => Self::Held { id: r.u32()?, by: r.u32()?, kind: r.hold()?, new: r.bool()? },
+            28 => Self::Freed { id: r.u32()?, slipped: r.bool()? },
+            29 => Self::Pulled(r.motion()?),
             _ => return None,
         };
         r.end(msg)
@@ -540,6 +774,7 @@ mod tests {
             ClientMsg::Emote(3),
             ClientMsg::Offer { to: 70_000, deed: 1 },
             ClientMsg::Answer { from: 9, deed: 2, yes: true },
+            ClientMsg::Free(70_000),
             ClientMsg::Buy { slot: 2, row: 7 },
             ClientMsg::SetLook(crate::look::presets()[5].1),
             ClientMsg::Rename("Rex".into()),
@@ -551,6 +786,33 @@ mod tests {
             ClientMsg::UseToy { owner: 9, act: Act::Tape(None) },
             ClientMsg::UseToy { owner: 9, act: Act::Sit(1) },
             ClientMsg::UseToy { owner: 9, act: Act::Play(52, 36, 5) },
+            ClientMsg::Travel(Goal::Lake),
+            ClientMsg::Travel(Goal::Isle(70_000)),
+            ClientMsg::Travel(Goal::Link("ABCDEFGH23".into())),
+            ClientMsg::SetIsle { title: "Žofčin ostrov".into(), open: true },
+            ClientMsg::Invite { who: 70_000 },
+            ClientMsg::SetTrust { who: 70_000, trust: Trust::Build },
+            ClientMsg::NewLink,
+            ClientMsg::AskIsles,
+        ]
+        .into_iter()
+        .chain(edits().into_iter().map(ClientMsg::Build))
+        .collect()
+    }
+
+    fn edits() -> Vec<Edit> {
+        let item = crate::isle::ITEMS.iter().position(|i| i.name == "Bed").unwrap() as u8;
+        let thing = Thing { id: 300, item, look: 1, flip: true, x: 700, y: 500, fish: 12 };
+        vec![
+            Edit::Ground(vec![(40, 30, 4), (41, 30, 23)]),
+            Edit::Ground((0..MAX_TILES).map(|n| (n as u8, 30, 4)).collect()),
+            Edit::Walls(vec![(40, 30, 255)]),
+            Edit::Put(thing),
+            Edit::Change(thing),
+            Edit::Take(300),
+            Edit::Door(700, 500),
+            Edit::Climate(2),
+            Edit::Grow(1),
         ]
     }
 
@@ -603,11 +865,39 @@ mod tests {
             ServerMsg::Offer { from: 9, to: 70_000, deed: 5 },
             ServerMsg::OfferOver { from: 9, to: 7 },
             ServerMsg::Together { a: 9, b: 7, deed: 0, at: M },
+            ServerMsg::Held { id: 9, by: 7, kind: crate::together::CAGE, new: true },
+            ServerMsg::Freed { id: 9, slipped: true },
+            ServerMsg::Pulled(M),
             ServerMsg::Weather { raining: false },
             ServerMsg::Notice("hi".into()),
+            ServerMsg::NoticeOf { who: 70_000, text: "hi".into() },
             ServerMsg::ToyGone(5),
+            ServerMsg::Place {
+                owner: 70_000,
+                name: "Rex".into(),
+                title: "Rex' isle".into(),
+                build: true,
+                isle: crate::isle::Isle::new(3).to_bytes(),
+            },
+            ServerMsg::NotBuilt("no".into()),
+            ServerMsg::MayBuild(true),
+            ServerMsg::Stock(vec![]),
+            ServerMsg::Stock(vec![0, 77]),
+            ServerMsg::Invited { who: 70_000, name: "Rex".into(), title: "Home".into() },
+            ServerMsg::Isles {
+                title: "Home".into(),
+                open: true,
+                link: "ABCDEFGH23".into(),
+                friends: vec![
+                    Friend { who: 7, name: "Ada".into(), trust: Trust::Build, at: Some(0) },
+                    Friend { who: 8, name: "Bob".into(), trust: Trust::None, at: None },
+                    Friend { who: 9, name: "Max".into(), trust: Trust::Away, at: None },
+                ],
+                hosts: vec![Host { who: 9, name: "Eva".into(), title: "Hill".into(), pups: 3, open: false }],
+            },
         ]
         .into_iter()
+        .chain(edits().into_iter().map(|edit| ServerMsg::Built { by: 5, edit }))
         .chain(toys())
         .collect()
     }
@@ -616,6 +906,7 @@ mod tests {
     fn messages_survive_a_round_trip() {
         for m in client_messages() {
             assert_eq!(ClientMsg::decode(&m.encode()).as_ref(), Some(&m));
+            assert!(m.encode().len() <= MAX_CLIENT_FRAME, "{m:?} is too long");
         }
         for m in server_messages() {
             assert_eq!(ServerMsg::decode(&m.encode()).as_ref(), Some(&m));

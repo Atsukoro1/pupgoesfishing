@@ -4,6 +4,7 @@
 //! (no sin, pow or similar, which may differ between platforms).
 
 use crate::fish::zone;
+use crate::isle::{Isle, NO_FISH, Part, WALLS};
 
 pub const TILE: i32 = 16;
 pub const W: i32 = 96;
@@ -23,9 +24,56 @@ pub enum Tile {
     Shallow,
     Reeds,
     Deep,
+    // Only on isles. The numbers are colours, 0 to 3.
+    Soil,
+    Slabs,
+    Snow,
+    Boards(u8),
+    Checks(u8),
+    Carpet(u8),
 }
 
 impl Tile {
+    /// How isles are saved. Codes never change their meaning.
+    pub fn code(self) -> u8 {
+        match self {
+            Tile::Void => 0,
+            Tile::Moss => 1,
+            Tile::Bloom => 2,
+            Tile::Sand => 3,
+            Tile::Path => 4,
+            Tile::Dock => 5,
+            Tile::Shallow => 6,
+            Tile::Reeds => 7,
+            Tile::Deep => 8,
+            Tile::Soil => 9,
+            Tile::Slabs => 10,
+            Tile::Snow => 11,
+            Tile::Boards(n) => 12 + n % 4,
+            Tile::Checks(n) => 16 + n % 4,
+            Tile::Carpet(n) => 20 + n % 4,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        const FIRST: [Tile; 12] = [
+            Tile::Void, Tile::Moss, Tile::Bloom, Tile::Sand, Tile::Path, Tile::Dock, Tile::Shallow, Tile::Reeds,
+            Tile::Deep, Tile::Soil, Tile::Slabs, Tile::Snow,
+        ];
+        match code {
+            0..=11 => Some(FIRST[code as usize]),
+            12..=15 => Some(Tile::Boards(code - 12)),
+            16..=19 => Some(Tile::Checks(code - 16)),
+            20..=23 => Some(Tile::Carpet(code - 20)),
+            _ => None,
+        }
+    }
+
+    /// Laid by somebody, with straight edges.
+    pub fn is_floor(self) -> bool {
+        matches!(self, Tile::Slabs | Tile::Boards(_) | Tile::Checks(_) | Tile::Carpet(_))
+    }
+
     /// The fishing zone of a water tile, `None` on land.
     pub fn zone(self) -> Option<u8> {
         match self {
@@ -74,6 +122,57 @@ pub enum Prop {
     Sleeper,
     /// A small island in the sky around the big one.
     Islet,
+    // Only on isles: for the house
+    Stool,
+    Table,
+    Rug,
+    Armchair,
+    Bed,
+    Shelf,
+    Stove,
+    Bath,
+    Clock,
+    Piano,
+    /// Shows a living fish.
+    Tank,
+    /// A fish on a board, for the proud.
+    Trophy,
+    Lamp,
+    Candles,
+    Garland,
+    Fireplace,
+    // and for the garden
+    FlowerBed,
+    Pot,
+    Pumpkin,
+    Letterbox,
+    Crate,
+    Barrel,
+    BirdHouse,
+    Pinwheel,
+    DeckChair,
+    Parasol,
+    Swing,
+    Hammock,
+    /// Pups walk through it.
+    Arch,
+    Tent,
+    Well,
+    Stall,
+    Fountain,
+    Hut,
+    SnowPup,
+    Statue,
+    Telescope,
+}
+
+/// Where a pup sits on something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seat {
+    /// How far its feet are above those of the thing.
+    pub up: i32,
+    /// How many pixels it sits above the ground.
+    pub lift: i32,
 }
 
 // Looks. Plants of several sizes and colours use `colour * SIZES + size`.
@@ -93,9 +192,30 @@ const fn look(colour: u8, size: u8) -> u8 {
 }
 
 impl Prop {
+    /// Whether it lies flat on the ground and everybody walks over it.
+    pub fn is_flat(self) -> bool {
+        self == Prop::Rug
+    }
+
+    /// What a pup can sit on, and how.
+    pub fn seat(self) -> Option<Seat> {
+        let (up, lift) = match self {
+            Prop::Cushion | Prop::MoonBench => (2, 0),
+            Prop::Stool => (2, 7),
+            Prop::Armchair => (3, 8),
+            Prop::Bed => (6, 7),
+            Prop::DeckChair => (3, 4),
+            Prop::Swing => (3, 6),
+            Prop::Hammock => (3, 7),
+            Prop::Bath => (4, 7),
+            _ => return None,
+        };
+        Some(Seat { up, lift })
+    }
+
     /// Half width and height in pixels of the part that blocks walking,
     /// measured from the bottom centre.
-    fn solid(self, look: u8) -> Option<(i32, i32)> {
+    pub fn solid(self, look: u8) -> Option<(i32, i32)> {
         let size = (look % SIZES) as i32;
         match self {
             Prop::CloudTree | Prop::BoneTree => Some((3 + size, 4 + size)),
@@ -117,8 +237,32 @@ impl Prop {
             Prop::Sleeper => Some((56, 34)),
             Prop::Lantern | Prop::Sign => Some((2, 3)),
             Prop::Bush => (size > 0).then_some((8, 4)),
-            Prop::Tuft | Prop::Rib | Prop::Cushion | Prop::MoonBench | Prop::PaperBoat
-            | Prop::Islet => None,
+            Prop::Table => Some((12, 9)),
+            Prop::Shelf => Some((12, 6)),
+            Prop::Stove => Some((11, 8)),
+            Prop::Clock => Some((6, 5)),
+            Prop::Piano => Some((18, 9)),
+            Prop::Tank => Some((15, 7)),
+            Prop::Trophy => Some((9, 5)),
+            Prop::Lamp | Prop::Pinwheel | Prop::BirdHouse | Prop::Letterbox => Some((3, 3)),
+            Prop::Fireplace => Some((17, 8)),
+            Prop::Pot => Some((4, 4)),
+            Prop::Pumpkin => (size > 0).then_some((5, 4)),
+            Prop::Crate => Some((8, 7)),
+            Prop::Barrel => Some((7, 6)),
+            Prop::Parasol => Some((3, 3)),
+            Prop::Tent => Some((20, 14)),
+            Prop::Well => Some((13, 9)),
+            Prop::Stall => Some((22, 9)),
+            Prop::Fountain => Some((25, 13)),
+            Prop::Hut => Some((30, 20)),
+            Prop::SnowPup => Some((7, 5)),
+            Prop::Statue => Some((9, 6)),
+            Prop::Telescope => Some((6, 5)),
+            Prop::Tuft | Prop::Rib | Prop::Cushion | Prop::MoonBench | Prop::PaperBoat | Prop::Islet
+            | Prop::Stool | Prop::Rug | Prop::Armchair | Prop::Bed | Prop::Bath | Prop::Candles
+            | Prop::Garland | Prop::FlowerBed | Prop::DeckChair | Prop::Swing | Prop::Hammock
+            | Prop::Arch => None,
         }
     }
 }
@@ -133,10 +277,19 @@ pub struct Object {
     pub flip: bool,
     pub x: i32,
     pub y: i32,
+    /// The `isle::Thing` it is, or 0.
+    pub id: u16,
+    /// The species it shows, or `isle::NO_FISH`.
+    pub fish: u16,
 }
 
 pub struct Map {
     tiles: Vec<Tile>,
+    /// Rows in `isle::WALLS` or `isle::NO_WALL`, for every tile. Empty at the
+    /// lake, which has no walls.
+    walls: Vec<u8>,
+    /// How warm all of an isle is. The lake has a warm and a cold side.
+    warm: Option<f32>,
     /// Sorted from back to front.
     pub objects: Vec<Object>,
     pub spawn: (i32, i32),
@@ -244,10 +397,15 @@ pub const HOMES: [(u8, i32, i32); 13] = [
 const PATH_Y: i32 = 63;
 const DOCK_X: i32 = 47;
 
+/// The most that `Prop::solid` says about how far back a thing reaches.
+const TALLEST: i32 = 34;
+
 impl Map {
     pub fn lake() -> Self {
         let mut map = Map {
             tiles: vec![Tile::Void; (W * H) as usize],
+            walls: Vec::new(),
+            warm: None,
             objects: Vec::new(),
             spawn: ((DOCK_X + 1) * TILE, 55 * TILE + 8),
             paving: Vec::new(),
@@ -259,6 +417,83 @@ impl Map {
         map.grow();
         map.objects.sort_by_key(|o| (o.y, o.x));
         map
+    }
+
+    /// The map of an isle. `seed` is its owner: it decides what drifts in the
+    /// sky around it.
+    pub fn of_isle(isle: &Isle, seed: u32) -> Self {
+        let all = || (0..W * H).map(|i| (i % W, i / W));
+        let mut map = Map {
+            tiles: all().map(|(x, y)| isle.tile(x, y)).collect(),
+            walls: all().map(|(x, y)| isle.wall(x, y).unwrap_or(crate::isle::NO_WALL)).collect(),
+            warm: Some(crate::isle::CLIMATES[isle.climate as usize].1),
+            objects: Vec::new(),
+            spawn: isle.spawn(),
+            paving: Vec::new(),
+        };
+        // Path tiles as discs that touch, so that ways have round edges.
+        for (tx, ty) in all().filter(|t| map.tile(t.0, t.1) == Tile::Path).collect::<Vec<_>>() {
+            let at = |v: i32| (v * TILE + TILE / 2) as f32;
+            map.paving.push((at(tx), at(ty), 10.0));
+            for (dx, dy) in [(1, 0), (0, 1)] {
+                if map.tile(tx + dx, ty + dy) == Tile::Path {
+                    map.paving.push((at(tx) + (dx * TILE / 2) as f32, at(ty) + (dy * TILE / 2) as f32, 10.0));
+                }
+            }
+        }
+        for t in &isle.things {
+            if let Some(kind) = t.kind() {
+                map.objects.push(Object { kind, look: t.look, flip: t.flip, x: t.x as i32, y: t.y as i32, id: t.id, fish: t.fish });
+            }
+        }
+        map.put(Prop::Door, 0, false, isle.door.0 as i32, isle.door.1 as i32);
+        // Small islands far out, where nobody can build.
+        for n in 0..9 {
+            let r = hash(n, 3, seed);
+            let (x, y) = [(180, 200), (90, 560), (230, 930), (620, 130), (1010, 180), (1330, 260), (1440, 610), (1300, 980), (760, 1080)][n as usize];
+            let look = ((r >> 4) % 8) as u8;
+            if r % 3 > 0 {
+                map.put(Prop::Islet, look, r >> 9 & 1 == 1, x + (r >> 12) as i32 % 90 - 45, y + (r >> 20) as i32 % 70 - 35);
+            }
+        }
+        map.objects.sort_by_key(|o| (o.y, o.x));
+        map
+    }
+
+    pub fn is_lake(&self) -> bool {
+        self.warm.is_none()
+    }
+
+    /// 1.0 where it is warm to 0.0 where it is cold.
+    pub fn warmth(&self, tx: i32, ty: i32) -> f32 {
+        self.warm.unwrap_or_else(|| warmth(tx, ty))
+    }
+
+    /// The row in `isle::WALLS` of the wall on a tile.
+    pub fn wall(&self, tx: i32, ty: i32) -> Option<u8> {
+        if !(0..W).contains(&tx) || !(0..H).contains(&ty) {
+            return None;
+        }
+        self.walls.get((ty * W + tx) as usize).copied().filter(|w| (*w as usize) < WALLS.len())
+    }
+
+    /// Whether a wall goes on from a tile to the left, right, up and down.
+    pub fn wall_arms(&self, tx: i32, ty: i32) -> [bool; 4] {
+        [(-1, 0), (1, 0), (0, -1), (0, 1)].map(|(dx, dy)| self.wall(tx + dx, ty + dy).is_some())
+    }
+
+    /// Whether feet between these pixels run into the wall of a tile: into its
+    /// middle, or one of the arms that reach out to the walls next to it.
+    fn hits_wall(&self, tx: i32, ty: i32, [left, top, right, bottom]: [i32; 4]) -> bool {
+        let Some(wall) = self.wall(tx, ty) else { return false };
+        if WALLS[wall as usize].part == Part::Gate {
+            return false;
+        }
+        let [west, east, north, south] = self.wall_arms(tx, ty);
+        let (x, y) = (tx * TILE, ty * TILE);
+        let hit = |x0: i32, y0: i32, x1: i32, y1: i32| right >= x + x0 && left < x + x1 && bottom >= y + y0 && top < y + y1;
+        hit(if west { 0 } else { 4 }, 6, if east { TILE } else { 12 }, 14)
+            || hit(4, if north { 0 } else { 6 }, 12, if south { TILE } else { 14 })
     }
 
     pub fn tile(&self, tx: i32, ty: i32) -> Tile {
@@ -279,6 +514,15 @@ impl Map {
         }
     }
 
+    /// The objects are sorted by how far down they stand, so only those near
+    /// the feet have to be looked at.
+    fn in_the_way(&self, left: i32, right: i32, top: i32, y: i32) -> bool {
+        let first = self.objects.partition_point(|o| o.y <= top);
+        self.objects[first..].iter().take_while(|o| o.y < y + TALLEST).any(|o| {
+            o.kind.solid(o.look).is_some_and(|(half, height)| right > o.x - half && left < o.x + half && y > o.y - height)
+        })
+    }
+
     /// Whether a pup can stand with its feet at `x`, `y`.
     pub fn walkable(&self, x: i32, y: i32) -> bool {
         let (left, right, top) = (x - 4, x + 4, y - 3);
@@ -291,11 +535,11 @@ impl Map {
                 let tile = self.tile_at(px, py);
                 !tile.is_water() && tile != Tile::Void
             });
-        dry && !self.objects.iter().any(|o| {
-            o.kind.solid(o.look).is_some_and(|(half, height)| {
-                right > o.x - half && left < o.x + half && y > o.y - height && top < o.y
-            })
-        })
+        let walled = !self.walls.is_empty()
+            && [(left, y), (right, y), (left, top), (right, top)]
+                .iter()
+                .any(|&(px, py)| self.hits_wall(px.div_euclid(TILE), py.div_euclid(TILE), [left, top, right, y]));
+        dry && !walled && !self.in_the_way(left, right, top, y)
     }
 
     /// The fishing zone for a cast from `from` to `to`, `None` if not allowed.
@@ -307,8 +551,12 @@ impl Map {
         self.tile_at(to.0, to.1).zone()
     }
 
-    /// The chapter of the fish book whose fish like this water most.
-    pub fn home(x: i32, y: i32) -> u8 {
+    /// The chapter of the fish book whose fish like this water most. On an
+    /// isle it is the first one, whatever swims there.
+    pub fn home(&self, x: i32, y: i32) -> u8 {
+        if !self.is_lake() {
+            return 0;
+        }
         let far = |&&(_, tx, ty): &&(u8, i32, i32)| (tx * TILE + 8 - x).pow(2) + (ty * TILE + 8 - y).pow(2);
         HOMES.iter().min_by_key(far).map_or(0, |h| h.0)
     }
@@ -404,7 +652,7 @@ impl Map {
     }
 
     fn put(&mut self, kind: Prop, look: u8, flip: bool, x: i32, y: i32) {
-        self.objects.push(Object { kind, look, flip, x, y });
+        self.objects.push(Object { kind, look, flip, x, y, id: 0, fish: NO_FISH });
     }
 
     /// Every bigger thing has its place, chosen by hand.
@@ -668,6 +916,28 @@ mod tests {
     }
 
     #[test]
+    fn only_things_near_the_feet_are_in_the_way() {
+        let map = Map::lake();
+        assert!(map.objects.iter().all(|o| o.kind.solid(o.look).is_none_or(|s| s.1 <= TALLEST)));
+        for item in crate::isle::ITEMS.iter() {
+            if let crate::isle::Make::Thing(kind) = item.make {
+                assert!((0..=u8::MAX).all(|look| kind.solid(look).is_none_or(|s| s.1 <= TALLEST)), "{}", item.name);
+            }
+        }
+        for y in (0..H * TILE).step_by(3) {
+            for x in (0..W * TILE).step_by(3) {
+                let (left, right, top) = (x - 4, x + 4, y - 3);
+                let any = map.objects.iter().any(|o| {
+                    o.kind.solid(o.look).is_some_and(|(half, height)| {
+                        right > o.x - half && left < o.x + half && y > o.y - height && top < o.y
+                    })
+                });
+                assert_eq!(map.in_the_way(left, right, top, y), any, "{x} {y}");
+            }
+        }
+    }
+
+    #[test]
     fn all_water_kinds_can_be_fished_from_reachable_land() {
         let map = Map::lake();
         assert!(map.walkable(map.spawn.0, map.spawn.1), "spawn is blocked");
@@ -702,7 +972,7 @@ mod tests {
                     *s && map.cast_zone((i as i32 % w * 4, i as i32 / w * 4), (x, y)).is_some()
                 });
                 if near {
-                    *tiles.entry(Map::home(x, y)).or_insert([0; 3])
+                    *tiles.entry(map.home(x, y)).or_insert([0; 3])
                         .get_mut(zone.trailing_zeros() as usize).unwrap() += 1;
                 }
             }
@@ -774,6 +1044,7 @@ mod tests {
                         (_, Tile::Shallow) => '-',
                         (_, Tile::Reeds) => '|',
                         (_, Tile::Deep) => '~',
+                        _ => '?',
                     }
                 })
                 .collect();

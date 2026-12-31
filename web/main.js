@@ -11,6 +11,8 @@ import * as creator from "./creator.js";
 import * as book from "./book.js";
 import * as options from "./options.js";
 import * as sound from "./sound.js";
+import * as isles from "./isles.js";
+import * as build from "./build.js";
 import * as together from "./together.js";
 import * as toys from "./toys.js";
 import { plan } from "./voice.js";
@@ -20,7 +22,8 @@ const tags = $("#tags");
 const start = document.body.classList;
 
 const state = {
-  me: 0, coins: 0, raining: false, playing: false,
+  /** `who` stays the same in every visit, `me` does not. */
+  me: 0, who: 0, coins: 0, raining: false, playing: false,
   /** `alone`: the pup fishes by itself, because nobody answered its bites. */
   line: false, bite: false, reel: false, alone: false,
   /** id: { who, name, voice, tag, label, bubble, saying } */
@@ -204,7 +207,11 @@ let mouse = null;
 let aimed = -1;
 
 function aim() {
-  if (!mouse) return;
+  if (build.isOn()) build.aim(Boolean(mouse && pup.pointing(...mouse)));
+  if (!mouse || build.isOn()) {
+    aimed = -1;
+    return;
+  }
   const what = state.bite || state.reel ? 2 : pup.pointing(...mouse);
   if (what !== aimed) world.style.cursor = CURSORS[what];
   aimed = what;
@@ -258,7 +265,7 @@ function showClock() {
   clockShown = now;
   paintSky($("#clock canvas"), minute, part);
   $("#clock span").textContent = time;
-  $("#clock").title = `Time at the lake (Prague time): ${part}${state.raining ? ", raining" : ""}`;
+  $("#clock").title = `Time in Prague, for everybody here: ${part}${state.raining ? ", raining" : ""}`;
   sound.setMood({ night: part === "night", dusk: part === "dusk", raining: state.raining });
 }
 
@@ -342,6 +349,7 @@ function toEnd() {
   $("#newer").hidden = true;
 }
 
+/** A line of the log. `kind` is "news", or "place" for where the pup went. */
 function addChat(name, message, kind = "") {
   // Whoever reads what was said before is not pulled away from it.
   const follow = atEnd();
@@ -359,8 +367,9 @@ function showTitle() {
   const news = !document.hidden ? ""
     : state.turn ? "Your move! "
       : together.waiting() ? `${together.waiting()} is waiting for you! `
-        : state.unread ? `(${state.unread}) `
-          : state.away?.fish ? `(${state.away.fish} fish) ` : "";
+        : isles.waiting() ? `${isles.waiting()} invites you! `
+          : state.unread ? `(${state.unread}) `
+            : state.away?.fish ? `(${state.away.fish} fish) ` : "";
   document.title = `${news}Pup goes fishing`;
 }
 
@@ -562,6 +571,7 @@ function onPlayer(e) {
   p.wide = null;
   p.tag.classList.toggle("me", e.me);
   if (e.me) {
+    state.who = e.who;
     saved.set("name", e.name);
     options.setVoice(e.voice);
     options.setMe(e.id);
@@ -594,6 +604,8 @@ function onWelcome(e) {
   $("#starterror").textContent = "";
   creator.setOwned(e.owned);
   toys.start(e.id, e.owned);
+  isles.start(e.owned);
+  build.start(e.owned);
   book.setLog(e.log);
   setCoins(e.coins);
   // Before the first message, or the log has no size to scroll.
@@ -606,6 +618,7 @@ function onWelcome(e) {
     net.pump();
     addChat("", `Welcome to the lake! ${touch.matches ? "Tap" : "Click"} the water to cast. Then fish along, or just let your pup do it while you work.`, "news");
   }
+  isles.followLink();
   world.focus();
   showActions();
 }
@@ -619,6 +632,56 @@ function setCoins(n) {
   $("#coins").classList.toggle("gain", n > had);
   creator.setCoins(n);
   toys.setCoins(n);
+  isles.setCoins(n);
+  build.setCoins(n);
+}
+
+/** Somewhere else nobody and nothing is left of what was around the pup. Who
+ *  and what is there is told next. */
+function onPlace(e) {
+  build.leave();
+  forgetPups();
+  sound.setMood({ isle: e.owner !== 0 });
+  toys.clear();
+  Object.assign(state, { line: false, bite: false, reel: false, alone: false });
+  const title = isles.arrive(e);
+  if (title) {
+    addChat("", title, "place");
+    // Whatever was open belonged to the place before.
+    closeWindows();
+    toEnd();
+  }
+  world.setAttribute("aria-label", `${title ?? "The lake"}. Click water to cast, click land to walk.`);
+  build.allow(e);
+  showActions();
+}
+
+const { itemSlot, landSlot } = catalog.isle;
+
+function onOwned({ slot, row }) {
+  if (slot === toys.SLOT) toys.addOwned(row);
+  else if (slot === itemSlot) build.addOwned(row);
+  else if (slot === landSlot) isles.addLand(row);
+  else creator.addOwned(slot, row);
+}
+
+/** What was said last, so that many wrong clicks make only one message. */
+let noticed = { text: "", until: 0 };
+
+function onNotice({ who, text: said }) {
+  if (state.muted.has(who)) return;
+  const text = build.refused(said);
+  if (noticed.text === text && performance.now() < noticed.until) return;
+  noticed = { text, until: performance.now() + 2500 };
+  toast(text);
+}
+
+/** A sound from where a pup is, louder if the player is one of the two. */
+function heardAt(id, name, other) {
+  const p = state.pups.get(id);
+  if (!p || !state.pups.has(other) || p.tag.hidden) return;
+  const mine = id === state.me || other === state.me;
+  sound.play(name, { pan: Math.max(-0.7, Math.min(0.7, (p.x / innerWidth - 0.5) * 1.4)), level: mine ? 1 : 0.45 });
 }
 
 const handlers = {
@@ -627,6 +690,8 @@ const handlers = {
   caught: onCaught,
   refused(e) {
     net.stop();
+    build.lost();
+    isles.forgetInvitations();
     forgetPups();
     state.playing = false;
     for (const d of document.querySelectorAll("dialog[open]")) d.close();
@@ -643,7 +708,7 @@ const handlers = {
     state.pups.delete(e.id);
     showPeople();
   },
-  notice: (e) => toast(e.text),
+  notice: onNotice,
   sound: (e) => sound.play(e.name),
   line(e) {
     Object.assign(state, { line: e.out, bite: false, reel: false, alone: false });
@@ -666,7 +731,24 @@ const handlers = {
     showActions();
   },
   coins: (e) => setCoins(e.n),
-  owned: (e) => (e.slot === toys.SLOT ? toys.addOwned(e.row) : creator.addOwned(e.slot, e.row)),
+  owned: onOwned,
+  place: onPlace,
+  isles: isles.onIsles,
+  invited(e) {
+    isles.onInvited(e);
+    showTitle();
+  },
+  door: () => isles.open(),
+  maybuild: build.allow,
+  stock: build.onStock,
+  building: (e) => build.onBuilding(e),
+  built(e) {
+    isles.keepLooks(e);
+    build.onBuilt(e);
+  },
+  picked: build.onPicked,
+  held: build.onHeld,
+  tool: build.onTool,
   chat(e) {
     if (isMuted(e.id)) return;
     addChat(state.pups.get(e.id)?.name ?? "Somebody", e.text);
@@ -693,14 +775,14 @@ const handlers = {
     together.onOver(e);
     showTitle();
   },
+  holds: (e) => together.onHeld(e),
+  freed(e) {
+    together.onFreed(e);
+    heardAt(e.id, e.kind === 7 ? "opened" : "unclip", e.by);
+  },
   /** The moment when paws or noses meet. */
   deed(e) {
-    const [a, b] = [state.pups.get(e.a), state.pups.get(e.b)];
-    if (!a || !b || a.tag.hidden) return;
-    const mine = e.a === state.me || e.b === state.me;
-    sound.play(["highfive", "kiss", "hug", "boop", "pat", "dance"][e.deed], {
-      pan: Math.max(-0.7, Math.min(0.7, (a.x / innerWidth - 0.5) * 1.4)), level: mine ? 1 : 0.45,
-    });
+    heardAt(e.a, ["highfive", "kiss", "hug", "boop", "pat", "dance", "clip", "cage"][e.deed], e.b);
   },
   toygone: (e) => toys.onGone(e.owner),
   toyopen: (e) => toys.show(e.owner),
@@ -721,7 +803,9 @@ net.listen(
       $("#play").disabled = false;
       return;
     }
+    build.lost();
     forgetPups();
+    isles.forgetInvitations();
     Object.assign(state, { line: false, bite: false, reel: false, alone: false });
     showActions();
     tellOffline("Connection lost. Trying again...");
@@ -805,7 +889,7 @@ $("#emotes").onclick = () => showEmotes(emotebar.hidden);
 const say = $("#say");
 
 // A mouse click must not leave a button focused, or Space would press it.
-for (const place of ["#hud", "#toy", "#meet"]) {
+for (const place of ["#hud", "#toy", "#meet", "#workbench"]) {
   $(place).addEventListener("mousedown", (e) => {
     if (!e.target.closest("button")) return;
     e.preventDefault();
@@ -839,7 +923,17 @@ function showSend() {
 }
 say.addEventListener("input", showSend);
 say.addEventListener("focus", () => { showEmotes(false); requestAnimationFrame(toEnd); });
-say.addEventListener("blur", () => requestAnimationFrame(toEnd));
+say.addEventListener("blur", () => {
+  start.remove("talking");
+  requestAnimationFrame(toEnd);
+});
+
+/** The line to write in is put away while somebody builds. */
+function talk() {
+  start.add("talking");
+  say.focus();
+}
+$("#talk").onclick = talk;
 
 // The keyboard of a phone covers the lower part of the page.
 visualViewport?.addEventListener("resize", () => {
@@ -856,7 +950,7 @@ showSound();
 
 const openOptions = () => options.open({ onSound: showSound, askCode });
 book.connect({ raining: () => state.raining, onNews: (news) => $('[data-open="book"]').classList.toggle("news", news) });
-const windows = { creator: openCreator, book: book.open, toys: toys.open, people: openPeople, options: openOptions };
+const windows = { creator: openCreator, book: book.open, toys: toys.open, people: openPeople, isles: () => isles.open(), options: openOptions };
 toys.connect((id) => state.pups.get(id)?.name ?? "Somebody");
 for (const button of document.querySelectorAll("[data-open]")) {
   button.onclick = () => windows[button.dataset.open]();
@@ -879,6 +973,8 @@ function mute(id) {
   if (!state.muted.delete(p.who)) {
     state.muted.add(p.who);
     hush(p);
+    together.shun(id);
+    net.pump();
   }
   saved.set("muted", [...state.muted]);
 }
@@ -894,6 +990,34 @@ together.connect({
   },
   focus: () => world.focus(),
   closeWindows,
+  news: (text) => addChat("", text, "news"),
+  more: (id, hide) => isles.menuFor(state.pups.get(id).who, state.pups.get(id).name, hide),
+});
+
+/** The pup with this `who`, if it is here. */
+const pupOf = (who) => [...state.pups].find(([, p]) => p.who === who);
+
+isles.connect({
+  who: () => state.who,
+  name: () => state.pups.get(state.me)?.name ?? saved.get("name", ""),
+  face: (who) => (pupOf(who) ? face(pupOf(who)[0]) : null),
+  isMuted: (who) => state.muted.has(who),
+  leave: (then) => mayLeave(then),
+  build: () => build.isOn() || build.begin(),
+  closeWindows,
+});
+
+build.connect({
+  world, cursor, spot: (e) => spot(e), scale: () => size.scale,
+  focus: () => world.focus(),
+  clear() {
+    showEmotes(false);
+    together.hide();
+    toys.close();
+    releaseKeys();
+    if (state.line) run("pull_in");
+  },
+  toEnd: () => requestAnimationFrame(toEnd),
 });
 
 function fillPeople() {
@@ -907,13 +1031,13 @@ function fillPeople() {
         onclick: () => { mute(id); fillPeople(); },
       }, icon(muted ? "hush" : "horn")));
   });
-  fill($("#people"), "Pups at the lake", el("ul.crowd.scroll", {}, cards),
-    el("p.quiet", {}, "Press on a pup to say hello with a high five, a hug or a kiss. Muting hides messages, voice and boombox, for you only."));
+  fill($("#people"), isles.whereabouts("Pups"), el("ul.crowd.scroll", {}, cards),
+    el("p.quiet", {}, "Press on a pup to say hello with a high five, a hug or a kiss, or to put it on a leash. Muting hides messages, voice and boombox, for you only."));
 }
 
 function goTo(id) {
   $("#people").close();
-  if (state.pups.get(id)?.tag.hidden) toast(`${state.pups.get(id).name} is somewhere else on the island. Take a walk!`);
+  if (state.pups.get(id)?.tag.hidden) toast(`${state.pups.get(id).name} is somewhere else here. Take a walk!`);
   else together.show(id);
 }
 
@@ -988,10 +1112,13 @@ function showStart() {
   retry = "";
   const name = saved.get("name");
   const known = Boolean(saved.get("code"));
+  $("#called").hidden = !isles.cameByLink();
+  $("#called span").textContent = known ? "Somebody invites you to their isle!" : "Somebody invites you to their isle! Make your pup, and off you go.";
   $("#nameline").hidden = known;
   $("#startlook").hidden = known;
   $("#newpup").hidden = !known;
-  $("#play").textContent = known && name ? `Go fishing as ${name}` : "Go fishing";
+  const going = isles.cameByLink() ? "Go there" : "Go fishing";
+  $("#play").textContent = known && name ? `${going} as ${name}` : going;
   for (const button of $("#start").querySelectorAll("button")) button.disabled = false;
   // Enter starts the game. A phone would only show its keyboard.
   if (!touch.matches) $(known ? "#play" : "#name").focus({ preventScroll: true });
@@ -1040,7 +1167,11 @@ async function mayLeave(then) {
 }
 
 /** Keys that open a window and close it again. */
-const WINDOW_KEYS = { KeyC: "creator", KeyB: "book", KeyP: "people", KeyT: "toys", KeyO: "options" };
+const WINDOW_KEYS = { KeyC: "creator", KeyB: "book", KeyP: "people", KeyT: "toys", KeyI: "isles", KeyO: "options" };
+
+/** Answers a pup that asks for a hug, or one that invites. */
+const reply = (yes) => together.reply(yes) || isles.reply(yes);
+const isAsked = () => together.waiting() || isles.waiting();
 
 /** Closes a window as its X does. */
 const shut = (dialog) => (dialog.requestClose ? dialog.requestClose() : dialog.close());
@@ -1050,28 +1181,31 @@ const SHORTCUTS = {
   KeyR: () => run("pull_in"),
   KeyX: () => run("toggle_sit"),
   KeyE: () => (together.isOpen() ? together.hide() : together.show(pup.neighbour())),
-  KeyY: () => together.reply(true),
-  KeyN: () => together.reply(false),
+  KeyY: () => reply(true),
+  KeyN: () => reply(false),
+  KeyH: () => build.begin() || isles.open(),
+  KeyL: () => { together.letGo(); net.pump(); },
   KeyM: () => $("#mute").click(),
-  Enter: () => say.focus(),
+  Enter: talk,
 };
 
 addEventListener("keydown", (e) => {
   awake();
   // Only walking goes by where the keys are.
   const key = printed(e);
-  if (!state.playing || e.ctrlKey || e.metaKey || e.altKey) return;
   const typing = e.target.matches("input:not([type=range]), textarea, select");
+  if (state.playing && !typing && !document.querySelector("dialog:modal") && build.onKey(e, key)) return e.preventDefault();
+  if (!state.playing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (typing && e.repeat && stale.has(e.code)) return e.preventDefault();
   // The panel of a toy stays open next to the game.
   const front = [...document.querySelectorAll("dialog:modal")].at(-1);
   if (front) {
     if (typing || e.repeat) return;
     if (e.code === "Space" && state.bite) reelNow();
-    else if (key === "KeyY" && together.waiting()) {
+    else if (key === "KeyY" && isAsked()) {
       closeWindows();
-      together.reply(true);
-    } else if (key === "KeyN" && together.waiting()) together.reply(false);
+      reply(true);
+    } else if (key === "KeyN" && isAsked()) reply(false);
     else if (WINDOW_KEYS[key] && !front.matches(".question, #code")) {
       shut(front);
       if (front.id !== WINDOW_KEYS[key] && !front.open) windows[WINDOW_KEYS[key]]();
@@ -1085,6 +1219,9 @@ addEventListener("keydown", (e) => {
     e.target.blur();
   }
   if (typing) return;
+  // On the workbench only its own keys, the chat and the windows. The view
+  // moves with the keys to walk.
+  if (build.isOn() && !["KeyP", "KeyI", "KeyO", "KeyY", "KeyN", "KeyM", "KeyL", "Enter"].includes(key) && !WALK[e.code]) return;
   if (WALK[e.code]) {
     e.preventDefault();
     if (held.has(e.code)) return;
@@ -1149,7 +1286,7 @@ let press = null;
 const HOLD_MS = 450;
 
 world.addEventListener("pointerdown", (e) => {
-  if (!state.playing || e.button !== 0) return;
+  if (!state.playing || build.isOn() || e.button !== 0) return;
   eatClick(e);
   showEmotes(false);
   const wrote = document.activeElement === say;

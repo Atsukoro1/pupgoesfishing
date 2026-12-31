@@ -361,7 +361,7 @@ mod tests {
     use crate::scene::Scene;
 
     fn view(corner: (i32, i32), minute: f32) -> View {
-        View { corner, clock: 41_300, now_ms: 1_795_400_300_000, minute, rain: 0.0, me: None, mark: None, deeds: Vec::new() }
+        View { corner, clock: 41_300, now_ms: 1_795_400_300_000, minute, rain: 0.0, me: None, mark: None, deeds: Vec::new(), holds: Vec::new() }
     }
 
     #[test]

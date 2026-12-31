@@ -1,10 +1,13 @@
 //! The browser client: draws the world into a plain pixel buffer.
 
 pub mod app;
+pub mod art_decor;
 pub mod art_fish;
+pub mod art_hold;
 pub mod art_props;
 pub mod art_pup;
 pub mod art_toys;
+pub mod art_walls;
 pub mod backdrop;
 pub mod canvas;
 pub mod deeds;

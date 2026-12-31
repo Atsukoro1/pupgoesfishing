@@ -1,5 +1,6 @@
 //! Everything that grows, stands or sleeps on the island.
 
+use crate::art_decor;
 use crate::canvas::{Canvas, bayer, mix};
 use pup_shared::map::{LARGE, MEDIUM, Prop, SIZES, SMALL, hash, noise};
 use std::f32::consts::{PI, TAU};
@@ -32,21 +33,22 @@ pub fn looks(kind: Prop) -> usize {
         Prop::Rock | Prop::Watcher | Prop::Rib | Prop::Lantern | Prop::Cushion => 4,
         Prop::Willow | Prop::Skull | Prop::Sign | Prop::Fire | Prop::MoonBench | Prop::PaperBoat
         | Prop::Door | Prop::Stairs | Prop::MoonTree | Prop::Sleeper => 1,
+        _ => art_decor::looks(kind),
     }
 }
 
 /// From dark to light.
-type Tones = [u32; 5];
+pub(crate) type Tones = [u32; 5];
 
-const CORAL: Tones = [0x8E3A62, 0xBE5872, 0xE48284, 0xF8B09A, 0xFFDFC2];
-const APRICOT: Tones = [0x9C4A4E, 0xCE7650, 0xEFA35F, 0xFACB88, 0xFFF0C6];
-const LILAC: Tones = [0x55408A, 0x7A5CB2, 0xA384D3, 0xCDB0EA, 0xF3DFF9];
-const MINT: Tones = [0x22566C, 0x338585, 0x58AE94, 0x93D3AA, 0xD8F2C6];
-const ICE: Tones = [0x3A4C86, 0x5B7DB8, 0x86ADD8, 0xB7D8EE, 0xEDFAFF];
-const SLATE: Tones = [0x23264A, 0x343B63, 0x4B5680, 0x6C7AA5, 0x99A9CB];
-const BONE: Tones = [0x6C6C98, 0x9797BC, 0xC2C5DC, 0xE3E7F1, 0xFFFFFF];
-const PLUM: Tones = [0x3B2147, 0x573460, 0x7A4D7C, 0xA3719B, 0xCF9DBB];
-const FUR: Tones = [0x9A4F60, 0xC8786A, 0xE7A37D, 0xF8C99C, 0xFFE9C9];
+pub(crate) const CORAL: Tones = [0x8E3A62, 0xBE5872, 0xE48284, 0xF8B09A, 0xFFDFC2];
+pub(crate) const APRICOT: Tones = [0x9C4A4E, 0xCE7650, 0xEFA35F, 0xFACB88, 0xFFF0C6];
+pub(crate) const LILAC: Tones = [0x55408A, 0x7A5CB2, 0xA384D3, 0xCDB0EA, 0xF3DFF9];
+pub(crate) const MINT: Tones = [0x22566C, 0x338585, 0x58AE94, 0x93D3AA, 0xD8F2C6];
+pub(crate) const ICE: Tones = [0x3A4C86, 0x5B7DB8, 0x86ADD8, 0xB7D8EE, 0xEDFAFF];
+pub(crate) const SLATE: Tones = [0x23264A, 0x343B63, 0x4B5680, 0x6C7AA5, 0x99A9CB];
+pub(crate) const BONE: Tones = [0x6C6C98, 0x9797BC, 0xC2C5DC, 0xE3E7F1, 0xFFFFFF];
+pub(crate) const PLUM: Tones = [0x3B2147, 0x573460, 0x7A4D7C, 0xA3719B, 0xCF9DBB];
+pub(crate) const FUR: Tones = [0x9A4F60, 0xC8786A, 0xE7A37D, 0xF8C99C, 0xFFE9C9];
 
 pub fn draw(kind: Prop, look: usize) -> Sprite {
     // For plants that come in colours and sizes.
@@ -76,10 +78,11 @@ pub fn draw(kind: Prop, look: usize) -> Sprite {
         Prop::Sleeper => sleeper(),
         Prop::PaperBoat => paper_boat(),
         Prop::Islet => islet(look),
+        _ => art_decor::draw(kind, look),
     }
 }
 
-fn sprite(mut art: Canvas, foot: (i32, i32), sway: f32, shadow: i32) -> Sprite {
+pub fn sprite(mut art: Canvas, foot: (i32, i32), sway: f32, shadow: i32) -> Sprite {
     art.outline();
     Sprite { art, foot, sway, shadow, hover: (0, 0.0), roots: Vec::new() }.rooted(6)
 }
@@ -106,19 +109,19 @@ impl Sprite {
     }
 }
 
-fn pick(tones: &Tones, level: f32) -> u32 {
+pub(crate) fn pick(tones: &Tones, level: f32) -> u32 {
     tones[(level.max(0.0) as usize).min(4)]
 }
 
 /// How light a round body is `dx`, `dy` from its middle (1.0 at the rim), from
 /// 0.0 to about 5.0. The light comes from the top left.
-fn roundness(dx: f32, dy: f32) -> f32 {
+pub(crate) fn roundness(dx: f32, dy: f32) -> f32 {
     let rise = (1.0 - dx * dx - dy * dy).max(0.0).sqrt();
     (-dx * 0.45 - dy * 0.72 + rise * 0.52 + 0.62) * 2.9
 }
 
 /// Paints round clouds, later ones in front, with a curl drawn on each.
-fn clouds(c: &mut Canvas, balls: &[(f32, f32, f32)], tones: &Tones, seed: u32) {
+pub(crate) fn clouds(c: &mut Canvas, balls: &[(f32, f32, f32)], tones: &Tones, seed: u32) {
     for (n, &(bx, by, r)) in balls.iter().enumerate() {
         let turn = hash(n as i32, 5, seed) as f32 / u32::MAX as f32;
         let hand = if n % 2 == 0 { 1.0 } else { -1.0 };
@@ -145,7 +148,7 @@ fn clouds(c: &mut Canvas, balls: &[(f32, f32, f32)], tones: &Tones, seed: u32) {
 }
 
 /// A tube along a path; `path` gives x, y and half width for 0.0 to 1.0.
-fn tube(c: &mut Canvas, tones: &Tones, steps: i32, path: impl Fn(f32) -> (f32, f32, f32)) {
+pub(crate) fn tube(c: &mut Canvas, tones: &Tones, steps: i32, path: impl Fn(f32) -> (f32, f32, f32)) {
     for n in 0..=steps {
         let t = n as f32 / steps as f32;
         let (cx, cy, r) = path(t);
@@ -161,7 +164,7 @@ fn tube(c: &mut Canvas, tones: &Tones, steps: i32, path: impl Fn(f32) -> (f32, f
     }
 }
 
-fn smooth(t: f32) -> f32 {
+pub(crate) fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
@@ -307,7 +310,7 @@ fn willow() -> Sprite {
 }
 
 /// The hat of a mushroom. `peak` 2.0 is round, less is pointed, more is flat.
-fn cap(c: &mut Canvas, x: f32, y: f32, wide: f32, high: f32, peak: f32, tones: &Tones, light: u32) {
+pub(crate) fn cap(c: &mut Canvas, x: f32, y: f32, wide: f32, high: f32, peak: f32, tones: &Tones, light: u32) {
     // The glowing underside first, then the dome over it.
     for py in 0..c.h {
         for px in 0..c.w {
@@ -588,7 +591,7 @@ fn sign() -> Sprite {
 }
 
 /// A six-sided crystal: `lean` from upright, its length and half width.
-fn prism(c: &mut Canvas, base: (f32, f32), lean: f32, long: f32, half: f32, tones: &Tones, edge: u32) {
+pub(crate) fn prism(c: &mut Canvas, base: (f32, f32), lean: f32, long: f32, half: f32, tones: &Tones, edge: u32) {
     let (ax, ay) = (lean.sin(), -lean.cos());
     let tip = half * 2.3;
     let ridge = -half * 0.2;

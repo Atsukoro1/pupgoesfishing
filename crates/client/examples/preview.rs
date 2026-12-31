@@ -195,7 +195,8 @@ fn pup_sheets() {
 type Cast = (i32, i32, [u8; 5], Dir, bool, Option<(i32, i32)>);
 
 fn dressed([breed, hat, clothes, neck, rod]: [u8; 5]) -> Look {
-    let mut look = presets()[breed as usize].1;
+    let all = presets();
+    let mut look = all[breed as usize % all.len()].1;
     look.put_on(Slot::Hat, hat);
     look.put_on(Slot::Body, clothes);
     look.put_on(Slot::Neck, neck);
@@ -258,6 +259,7 @@ fn shot_with(
             front: c.1,
             lift: 0,
             asks: None,
+            caged: false,
             art,
             sitting: c.4,
             emote: None,
@@ -277,7 +279,7 @@ fn shot_with(
     let whale = Scene::whale_at(now_ms).map(|w| (w.0, w.1 + 50));
     let centre = whale.unwrap_or(centre);
     let corner = scene.corner((centre.0 as f32, centre.1 as f32));
-    let view = View { corner: (corner.0 as i32, corner.1 as i32), clock: 41_300, now_ms, minute: hour * 60.0, rain, me, mark: None, deeds: Vec::new() };
+    let view = View { corner: (corner.0 as i32, corner.1 as i32), clock: 41_300, now_ms, minute: hour * 60.0, rain, me, mark: None, deeds: Vec::new(), holds: Vec::new() };
     scene.render(&view, &pups, toys);
     save(&scene.frame, 3, name);
 }
@@ -315,9 +317,9 @@ fn props() {
 
 fn scenes() {
     let mut scene = Scene::new(480, 270);
-    let (sx, sy) = scene.map.spawn;
+    let (sx, sy) = scene.place.map.spawn;
     // The top of the south dock.
-    let dock = (0..sy).step_by(4).find(|&y| y > 480 && scene.map.walkable(sx, y)).unwrap();
+    let dock = (0..sy).step_by(4).find(|&y| y > 480 && scene.place.map.walkable(sx, y)).unwrap();
     let pair: [Cast; 4] = [
         (sx - 40, dock + 10, [0, 1, 0, 2, 0], Dir::Up, true, Some((-20, -64))),
         (sx + 8, dock + 8, [2, 9, 2, 0, 1], Dir::Up, true, Some((10, -58))),
@@ -361,7 +363,7 @@ fn scenes() {
     shot_with(&mut scene, "toys_night.png", middle, 21.6, 0.0, &players, &out);
 
     // The far end of the boardwalk.
-    let west = (0..500).rev().find(|&x| scene.map.walkable(x, 34 * 16 + 14)).unwrap();
+    let west = (0..500).rev().find(|&x| scene.place.map.walkable(x, 34 * 16 + 14)).unwrap();
     let reeds: [Cast; 2] = [
         (west - 8, 34 * 16 + 12, [7, 0, 0, 2, 1], Dir::Up, true, Some((44, -40))),
         (west - 46, 35 * 16 + 12, [8, 12, 0, 0, 2], Dir::Down, true, Some((6, 44))),
@@ -383,10 +385,35 @@ fn scenes() {
     shot(&mut scene, "gate_day.png", (48 * 16, 58 * 16), 12.0, 0.0, &visitor(48 * 16, 61 * 16));
 }
 
+/// The cage and the leash around pups that look every way.
+fn holds() {
+    use pup_client::{art_hold, art_pup};
+    use pup_shared::proto::Dir;
+    let mut sheet = filled(5 * 60, 2 * 84, 0xD67E86);
+    for n in 0..5 {
+        let look = dressed([n as u8 * 3, n as u8, 0, n as u8, 0]);
+        let dir = [Dir::Down, Dir::Right, Dir::Left, Dir::Up, Dir::Down][n];
+        let frame = if n == 4 { art_pup::Frame::Sit } else { art_pup::Frame::Stand };
+        let art = art_pup::draw(&look, dir, frame, false);
+        let (x, y) = (n as i32 * 60 + 30, 72);
+        for front in [false, true] {
+            sheet.draw(&art_hold::cage(front), x - art_hold::FEET.0, y - art_hold::FEET.1, false);
+            if !front {
+                sheet.draw(&art, x - art_pup::FEET.0, y - art_pup::FEET.1, false);
+            }
+        }
+        sheet.draw(&art, x - art_pup::FEET.0, y + 84 - art_pup::FEET.1, false);
+        let end = |x: i32, dir: Dir| art_hold::End { x, y: y + 84, lift: 0, sits: n == 4, dir };
+        let by = end(x + if n % 2 == 0 { 28 } else { -28 }, Dir::Down);
+        art_hold::bind(&mut sheet, by, end(x, dir), art_hold::tint(&look));
+    }
+    save(&sheet, 5, "holds.png");
+}
+
 /// Every deed at eight moments, each row with other pups.
 fn deed_sheet() {
     use pup_client::deeds;
-    let (w, h) = deeds::STILL;
+    let (w, h) = deeds::still_size(7);
     let count = deeds::MOMENTS;
     let mut sheet = filled(count * w, DEEDS.len() as i32 * h, 0x6FA05A);
     for (row, deed) in DEEDS.iter().enumerate() {
@@ -414,6 +441,7 @@ fn whole_map() {
         me: None,
         mark: None,
         deeds: Vec::new(),
+        holds: Vec::new(),
     };
     scene.render(&view, &[], &[]);
     save(&scene.frame, 1, "map.png");
@@ -427,6 +455,7 @@ fn main() {
             "pups" => pup_sheets(),
             "scenes" => scenes(),
             "deeds" => deed_sheet(),
+            "holds" => holds(),
             "map" => whole_map(),
             "toys" => toy_sheet(),
             "props" => props(),

@@ -7,7 +7,12 @@ and pups keep fishing on their own while their people work.
   of the lake, and many fish only bite at some hours or in the rain.
 - Click a pup to offer a high five, a kiss, a hug, a boop, a head pat or a
   dance. It happens when the other one agrees, also while both are fishing.
-- Coins from fish buy clothes and toys. Only the pup itself and the first rod
+- A pup can put another one on a leash or in a birdcage, if that one says yes.
+  Whoever is on a leash is led along, and both can end it at any time.
+- Every pup has an isle of its own in the sky to build on: ground, walls,
+  furniture, plants, lights and wonders. It can be open to everybody or only to
+  guests with a key or a link, and friends with the building key build along.
+- Coins from fish buy clothes, toys, things for the isle and more land. Only the pup itself and the first rod
   are free.
 - Toys can be put down anywhere: chess, four in a row, a boombox, a ball, dice.
 - Chat has voices: every pup speaks its messages in short notes that follow the
@@ -44,32 +49,40 @@ the container.
 ## Where things are
 
 - `crates/shared`: rules both sides agree on, such as fish, prices, looks, the map,
-  the messages and the lake's clock (Prague time)
-- `crates/server`: the shared world and the saved pups
+  the messages and the lake's clock (Prague time). `isle.rs` has everything that
+  can be built and what is allowed, for the server and the browser alike
+- `crates/server`: the shared world, the isles and the saved pups
 - `crates/client`: the game itself, compiled to WebAssembly. All art is drawn by
   this code: `art_props.rs`, `ground.rs`, `scene.rs`, and the pups and fish.
   `backdrop.rs` keeps ground, water and mist between frames, and `mood.rs` lays
   the atmosphere of a place over the picture. `art_fish.rs`, `fish_shapes.rs`
   and `fish_extras.rs` build every fish from its row in the table, and `deeds.rs`
-  moves two pups who do something together
+  moves two pups who do something together. `app/build.rs` is the building mode,
+  `ground/isle.rs` and `art_walls.rs` paint what isles are made of, and
+  `art_decor.rs` draws furniture, garden things and wonders
 - `web`: the page and its windows
   - `skin.js` paints every frame, button and slot of the interface and hands them
     to `style.css` as images; `feel.js` adds sounds, tooltips and pointers
   - `creator.js`, `book.js`, `toys.js`, `options.js` are one window each, and
     `pieces.js` draws the chess pieces and discs
+  - `isles.js` is the window of the isles, and `build.js` the workbench
   - `together.js` asks and answers when two pups want to do something, and
     `dom.js` holds what all windows share
-  - `sound.js` writes the music as it plays, and plays the song of the cold side
-    from `music/`. `tapes.js` has the songs of the boombox, and `voice.js` turns
-    messages into voices
+  - `sound.js` plays the songs of the warm and the cold side from `music/`, and
+    writes a tune of its own until they are loaded. `tapes.js` has the songs of
+    the boombox, and `voice.js` turns messages into voices
 
 ## Work on it
 
 - `cargo test` runs all tests.
 - `cargo run --release -p pup-client --example preview` draws the art into
   `previews/`. Add `-- fish`, `shapes`, `pups`, `props`, `scenes`, `map`,
-  `toys` or `deeds` for one part.
+  `toys`, `deeds` or `holds` for one part. The examples `isle`, `home` and `garden`
+  do the same for what is built on isles.
 - A new fish needs one row in `crates/shared/src/fish/` and no drawing. The tests
   there check names, looks, and that something bites everywhere at any time.
 - A new prop needs a line in `Prop` and in `PLACES` (`crates/shared/src/map.rs`)
   and a drawing in `art_props.rs`.
+- Something new for the isles needs a line at the end of `ITEMS`
+  (`crates/shared/src/isle.rs`) and a drawing in `art_decor/`. Lines that exist
+  keep their place, because saved isles count on it.

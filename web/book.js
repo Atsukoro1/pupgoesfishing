@@ -40,6 +40,8 @@ const own = (n) => {
   return have;
 };
 export const caught = () => log.size;
+/** The species that can be shown on an isle, the rarest first. */
+export const mine = () => [...log.keys()].sort((a, b) => catalog.fish[b].rarity - catalog.fish[a].rarity || a - b);
 export const chapterOf = (species) => {
   const n = Math.floor(species / CHAPTER);
   return { title: CHAPTERS[n].title, have: own(n), line: CHAPTERS[n].verse[own(n) / 25 - 1] };

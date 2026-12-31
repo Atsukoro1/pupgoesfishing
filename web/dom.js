@@ -26,6 +26,8 @@ const COLORS = {
 };
 
 const ICONS = {
+  leash: "............/..kkkk....../.krrrrk...../krrkkrrk..../krk..krk..../krrkkrrk..../.krrrrk...../..kkrrk.kkk./....krrkyyyk/.....krkykyk/......kkyyyk/........kkk.",
+  cage: "............/.....kk...../...kkyykk.../..kywkkwyk../.kykwkkwkyk./.kyyyyyyyok./.kykwkkwkok./.kykwkkwkok./.kykwkkwkok./.kyyyrryyok./.kooorroook./..kkkkkkkk..",
   search: "..kkkk....../.kwwwwk...../kwllllwk..../kwllllwk..../kwllllwk..../kwllllwk..../.kwwwwkk..../..kkkktkk.../......kttk../.......kttk./........kttk/.........kk.",
   paw: "...kk..kk.../..kttkkttk../..kttkkttk../.k.kk..kk.k./kttk....kttk/kttk.kk.kttk/.kk.kttk.kk./...kttttk.../..kttttttk../..kttttttk../..kttkkttk../...kk..kk...",
   fish: "............/....kkkk..../..kkooookk.k/.kooooooookk/kowkoooyooko/kowkooyooook/koooooyoooko/.kooooooookk/..kkooookk.k/....kkkk..../............/............",
@@ -76,6 +78,30 @@ const ICONS = {
   brush: "............/........kkk./.......kwwk./......kwwk../.....kwwk.../....kttk..../...kttk...../..krrk....../.krrrk....../.krrk......./.kkk......../............",
   chest: "............/............/..kkkkkkkk../.ktttttttnk./.kttttttnnk./.kkkkyykkkk./.kttkyyktnk./.kttttttnnk./.kttttttnnk./.kkkkkkkkkk./............/............",
   heart: "............/............/..kkk..kkk../.krrrkkrrrk./.krwrrrrrrk./.krrrrrrrrk./..krrrrrrk../...krrrrk.../....krrk..../.....kk...../............/............",
+  isle: "................/.....kkkk......./....kppppk....../...kpwppppk...../...kppppprk...../....kprrrk....../.....knnk......./..kkkknnkkkkkk../.kggggggggggggk./.kgwggggGggggGk./.kGGGGGGGGGGGGk./..kttnttttnttk../...kntttnttnk.../....kkttntkk..../......kknk....../........k.......",
+  hammer: "...kkkk...../..ksswsk..../.kswsssskk../kssssssssk../.kkksssssk../...kttsssk../...kttkssk../..kttk.kk.../..kttk....../.kttk......./.kttk......./..kk........",
+  workshop: "................/.....kkkkkk...../...kkssssssk..../..kswwssssssk.../.ksswsssssssskk./.kssssssssssssk./.kssskkssssssk../..kkk..kkkssk.../......kttkkk..../.....kttnk....../.....kttnk....../....kttnk......./....kttnk......./...kttnk......../...knnnk......../....kkk.........",
+  broom: ".........kk./........kttk/.......kttk./......kttk../...kkkttk.../..krrkkk..../.kyyrrrk..../kyoyyyrk..../kyyoyyyk..../kyoyoyyk..../.kkyoykk..../...kkk......",
+  turn: "....kk....../...kbk....../..kbbkkkkkk./.kblllbbbbk./..kbbkkkkkk./...kbkkk..../....kkkpk.../.kkkkkkrpk../.krrrrrrrpk./.kkkkkkrrk../......krk.../......kk....",
+  door: "...kkkkkk.../..kVVVVVVk../.kVkkkkkkVk./.kVkttttkVk./.kVkttttkVk./.kVknnnnkVk./.kVkttytkVk./.kVkttttkVk./.kVkttttkVk./.kVkttttkVk./kkkkkkkkkkkk/............",
+  golden: ".....kk...../..k.kyyk.k../.kykkyykkyk./..kyyyyyyk../.kkyywyyykk./kyyywyyyyyyk/kyyyyyyyyyyk/.kkyyyyyokk./..kyyyyook../.kykkyykkyk./..k.kyyk.k../.....kk.....",
+  lilac: "....kkkkk.../..kkVVVkk.../.kVVVVk...../.kVwVk...k../kVwVVk..kyk./kVVVVk...k../kVVVVVk...../kvVVVVVkkkk./.kvVVVVVVVk./.kvvVVVVVvk./..kkvvvvkk../....kkkk....",
+  frosty: ".....kk...../..kkklwkkk../.kllkllkllk./.klwlllllwk./..kllwwllk../kkllwlllllkk/kwllllllwllk/.kkllllllkk./.kllllllllk./.klwkllkwlk./..kkkllkkk../.....kk.....",
+  check: "............/.........kk./........kwwk/.......kwwwk/.kk...kwwwk./kwwk.kwwwk../kwwwkwwwk.../.kwwwwwk..../..kwwwk...../...kwk....../....k......./............",
+  letter: "............/............/.kkkkkkkkkk./kwkwwwwwwkwk/kwwkwwwwkwwk/kwwwkkkkwwwk/kwwwkrrkwwwk/kwwwwrrwwwwk/kwwwwwwwwwwk/.kkkkkkkkkk./............/............",
+  twins: "............/.kkkkkkk..../.kwwwwwk..../.kwssswk..../.kwwkkkkkkk./.kwskwwwwwk./.kwwkwssswk./.kkkkwwwwwk./....kwssswk./....kwwwwwk./....kkkkkkk./............",
+  key: "............/..kkkk....../.kyyyyk...../kyykkyyk..../kyk..kykkkkk/kyk..kyyyyyk/kyykkyykyoyk/.koyyokkokok/..kkkk..k.k./............/............/............",
+  builder: ".kkkk......./kyyyyk.kkkk./kykkykksswsk/kyk.kykssssk/kyk.kykkssk./kykkyk.kttk./kyyyyk.kttk./.kyyk..kttk./.kyykk.kttk./.kyyyk.kttk./.kyokk.kttk./..kk....kk..",
+  brush1: ".kkkkkkkkkk./kwwwwwwwwwwk/kwllwllwllwk/kwllwllwllwk/kwwwwwwwwwwk/kwllwggwllwk/kwllwGGwllwk/kwwwwwwwwwwk/kwllwllwllwk/kwllwllwllwk/kwwwwwwwwwwk/.kkkkkkkkkk.",
+  brush2: ".kkkkkkkkkk./kwwwwwwwwwwk/kwggwggwllwk/kwGGwGGwllwk/kwwwwwwwwwwk/kwggwggwllwk/kwGGwGGwllwk/kwwwwwwwwwwk/kwllwllwllwk/kwllwllwllwk/kwwwwwwwwwwk/.kkkkkkkkkk.",
+  brush3: ".kkkkkkkkkk./kwwwwwwwwwwk/kwggwggwggwk/kwGGwGGwGGwk/kwwwwwwwwwwk/kwggwggwggwk/kwGGwGGwGGwk/kwwwwwwwwwwk/kwggwggwggwk/kwGGwGGwGGwk/kwwwwwwwwwwk/.kkkkkkkkkk.",
+  soil: "............/..k..k...k../.kgkkgk.kgk./kggggggkgggk/kgwggggggggk/kGgGGgGgGGgk/ktGttGttGttk/kttttttnnttk/ktnntttttttk/kntttttnttnk/.kkkkkkkkkk./............",
+  fence: "............/..k...k...k./.kwk.kwk.kwk/.kwkkkwkkkwk/.kwwwwwwwwwk/.kskkkskkksk/.kwk.kwk.kwk/.kwkkkwkkkwk/.kwwwwwwwwwk/.kskkkskkksk/.ksk.ksk.ksk/.kkk.kkk.kkk",
+  flower: "....kkkk..../..kkppppkk../.kppkyykppk./.kppyyyyppk./.kppkyykppk./..kkppppkk../....kggk..../.kk.kggk.kk./kggkkggkkggk/.kgggggggGk./..kkgGGGkk../....kkkk....",
+  lamp: ".....kk...../....koyk..../...kkkkkk.../..kyyyyyyk../.kyywyyyyok./.kywwyyyyok./.kywyyyyyok./.kyyyyyyook./..kyyyyook../...kkkkkk.../....knnk..../.....kk.....",
+  house: ".....kk...../....krrkkkk./...krrrrkRk./..krprrrrkk./.krprrrrrrk./krrrrrrrrrrk/kkkkkkkkkkkk/.kwwwwwnnwk./.kwllkwnnwk./.kwllkwnywk./.kwwwwwnnwk./.kkkkkkkkkk.",
+  can: ".....kkkkk../....kk...kk./kkk.k.....k./kbbkkkkkkkkk/.kbbkblbbbbk/..kbbblbbbbk/...kbblbbbbk/....kbbbbbbk/....kbbbbbvk/....kbbbbvvk/....kkkkkkkk/............",
+  crystal: ".....kk...../....kwlk..../...kwllbk.../...kwllbkkk./.kkkwllbkwbk/kwbkwllbkwbk/kwlbkllbklbk/kwlbkllbklbk/kwlbklbbklbk/klbbkbbbkbbk/.kkkkkkkkkk./............",
 };
 
 const iconUrls = {};

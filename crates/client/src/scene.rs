@@ -2,18 +2,29 @@
 //! everything standing on it from back to front, weather and creatures, and
 //! finally the light of the hour.
 
+mod curtain;
+pub mod place;
+pub mod plan;
+pub mod sample;
+
+use crate::art_decor::{self, Moving};
+use crate::art_fish;
+use crate::art_hold;
 use crate::art_props::{self, FALL, SLEEPER_CHIMNEY, SLEEPER_NOSE, Sprite, watcher_eye};
 use crate::art_pup;
 use crate::art_toys;
 use crate::backdrop::{Backdrop, Painter, Textures, tex, tones};
 use crate::canvas::{Canvas, LIT, OPAQUE, bayer, mix, shade};
 use crate::deeds;
-use crate::ground::{Ground, SHADED, WORLD_H, WORLD_W};
+use crate::ground::{SHADED, WORLD_H, WORLD_W};
 use crate::light::{around, daylight, lit_by, sky};
 use crate::mood::Mood;
 use crate::pairs::Bgr;
-use pup_shared::map::{H, Map, Prop, TILE, Tile, W, hash, noise};
-use pup_shared::rules;
+use place::{Picture, Place, Sprites, Standing};
+use plan::Plan;
+use pup_shared::isle::NO_FISH;
+use pup_shared::map::{Map, Prop, TILE, Tile, hash};
+use pup_shared::{fish, rules};
 use std::collections::HashMap;
 
 /// A pup as it appears this frame.
@@ -36,6 +47,22 @@ pub struct PupView<'a> {
     pub lift: i32,
     /// What it asks another pup for.
     pub asks: Option<u8>,
+    /// It stands in a cage, which is taller than the pup.
+    pub caged: bool,
+}
+
+/// A pup in a cage, or on the leash of another one.
+pub struct HoldView {
+    pub cage: bool,
+    pub held: art_hold::End,
+    /// The other end of the leash, and its colours.
+    pub by: Option<(art_hold::End, [u32; 3])>,
+    /// Milliseconds since it began; below 0 the cage still comes down.
+    pub age: i32,
+    /// Milliseconds since the cage was opened, 0 if it is closed.
+    pub gone: i32,
+    /// Somebody wants to get out.
+    pub shake: bool,
 }
 
 /// A pup on its way, cut out of the finished picture. The page lays it over
@@ -81,6 +108,9 @@ pub struct ToyView {
 enum Mover<'a> {
     Pup(&'a PupView<'a>),
     Toy(&'a ToyView),
+    Leash(&'a HoldView),
+    /// Half a cage, the back one or the front one.
+    Cage(&'a HoldView, bool),
 }
 
 impl Mover<'_> {
@@ -88,6 +118,8 @@ impl Mover<'_> {
         match self {
             Mover::Pup(p) => p.front,
             Mover::Toy(t) => t.y,
+            Mover::Leash(h) => h.held.y.max(h.by.map_or(0, |b| b.0.y)) + 2,
+            Mover::Cage(h, front) => h.held.y + if *front { 4 } else { -4 },
         }
     }
 }
@@ -123,6 +155,8 @@ pub struct View {
     pub mark: Option<((i32, i32), f32)>,
     /// What pups do together.
     pub deeds: Vec<DeedView>,
+    /// Leashes and cages.
+    pub holds: Vec<HoldView>,
 }
 
 /// Something two pups do together, for the hearts and sparks over them.
@@ -142,27 +176,6 @@ struct Light {
     color: [i32; 3],
 }
 
-/// Something that never moves from its place.
-struct Standing {
-    sprite: usize,
-    kind: Option<Prop>,
-    look: usize,
-    flip: bool,
-    x: i32,
-    y: i32,
-}
-
-impl Standing {
-    /// Things to sit on are drawn before whoever sits on them.
-    fn front(&self) -> i32 {
-        match self.kind {
-            Some(Prop::Cushion) => self.y - 14,
-            Some(Prop::MoonBench) => self.y - 16,
-            _ => self.y,
-        }
-    }
-}
-
 /// The light at one moment, for the cold and the warm side.
 pub struct Hour {
     cold: [i32; 3],
@@ -179,29 +192,33 @@ const WHALE_EVERY_MS: u64 = 9 * 60 * 1000;
 const WHALE_TAKES_MS: u64 = 150 * 1000;
 
 pub struct Scene {
-    pub map: Map,
+    /// Where the player is.
+    pub place: Place,
+    /// The lake is kept while the player is on an isle.
+    lake: Option<Place>,
     pub frame: Canvas,
-    ground: Ground,
-    sprites: Vec<Sprite>,
-    /// Sorted by y.
-    standing: Vec<Standing>,
+    /// What the building mode shows.
+    pub plan: Option<Plan>,
+    pub sprites: Sprites,
     lilies: Vec<Canvas>,
-    floating: Vec<(usize, i32, i32)>,
     whale: Canvas,
-    lamps: Vec<Light>,
-    fires: Vec<(i32, i32)>,
-    sleeper: (i32, i32),
+    /// The fish in tanks and on boards.
+    fish: HashMap<u16, Canvas>,
+    /// Every kind of ground, for the buttons of the building mode.
+    pieces: Vec<Canvas>,
     noise: Textures,
-    backdrop: Backdrop,
-    /// For every row of the world, where the sky can be seen.
-    gaps: Vec<Vec<(i32, i32)>>,
+    pub(crate) backdrop: Backdrop,
     /// The light on every pixel of the screen.
     glow: Vec<Bgr>,
     /// How round lights fade, by their radius.
     halos: HashMap<i32, Halo>,
-    mood: Mood,
+    pub(crate) mood: Mood,
+    /// The back and the front of the cage.
+    cages: [Canvas; 2],
     /// The pups that are between two pixels in this frame.
     pub walkers: Vec<Walker>,
+    /// The last picture of a place, while clouds close over it.
+    left_behind: Option<Canvas>,
 }
 
 /// A quarter of a round light, in sixteenths of the steps it fades in.
@@ -228,145 +245,56 @@ pub const FOAM: u32 = 0xF4FBF6;
 
 impl Scene {
     pub fn new(width: i32, height: i32) -> Self {
-        let map = Map::lake();
-        let ground = Ground::paint(&map);
-        const KINDS: [Prop; 23] = [
-            Prop::CloudTree, Prop::Bush, Prop::Willow, Prop::BoneTree, Prop::Mushroom, Prop::Spiral, Prop::Tuft,
-            Prop::Rock, Prop::Crystal, Prop::Watcher, Prop::Rib, Prop::Skull, Prop::Lantern, Prop::Sign,
-            Prop::Fire, Prop::Cushion, Prop::MoonBench, Prop::PaperBoat, Prop::Door, Prop::Stairs,
-            Prop::MoonTree, Prop::Sleeper, Prop::Islet,
-        ];
-        let mut sprites: Vec<Sprite> = Vec::new();
-        let first: Vec<usize> = KINDS
-            .iter()
-            .map(|&kind| {
-                sprites.extend((0..art_props::looks(kind)).map(|look| art_props::draw(kind, look)));
-                sprites.len() - art_props::looks(kind)
-            })
-            .collect();
-        let first_reed = sprites.len();
-        const REEDS: usize = 4;
-        sprites.extend((0..REEDS).map(art_props::reeds));
-
-        let mut standing = Vec::new();
-        let (mut lamps, mut fires, mut sleeper) = (Vec::new(), Vec::new(), (0, 0));
-        for o in &map.objects {
-            let look = o.look as usize % art_props::looks(o.kind);
-            let kind = KINDS.iter().position(|k| *k == o.kind).unwrap_or(0);
-            let sprite = first[kind] + look;
-            standing.push(Standing { sprite, kind: Some(o.kind), look, flip: o.flip, x: o.x, y: o.y });
-            let (colour, size) = (look / 3, look as i32 % 3);
-            let mut light = |dx: i32, up: i32, radius: i32, color: [i32; 3]| {
-                let dx = if o.flip { -dx } else { dx };
-                lamps.push(Light { x: o.x + dx, y: o.y - up, radius, color });
-            };
-            match o.kind {
-                Prop::Lantern => light(0, 30, 80, [[256, 170, 84], [256, 146, 150], [84, 186, 270], [160, 130, 280]][look]),
-                Prop::Sleeper => {
-                    sleeper = (o.x, o.y);
-                    light(-3, 14, 56, [256, 176, 84]);
-                    light(41, 14, 60, [256, 176, 84]);
-                }
-                Prop::Mushroom => {
-                    let color = if colour == 2 { [210, 130, 200] } else { [230, 160, 90] };
-                    light(0, [10, 30, 44][size as usize], [22, 42, 86][size as usize], color);
-                }
-                Prop::Crystal => light(0, 12 + size * 14, 28 + size * 24, [[60, 140, 200], [130, 96, 210]][colour]),
-                Prop::BoneTree => light(0, 34 + size * 24, 30 + size * 20, [50, 110, 140]),
-                Prop::Spiral => {
-                    let color = if colour == 4 { [70, 120, 180] } else { [170, 150, 80] };
-                    light(2, 40 + size * 20, 30 + size * 12, color);
-                }
-                Prop::Willow => light(0, 40, 72, [170, 150, 80]),
-                Prop::MoonTree => light(0, 74, 150, [230, 196, 250]),
-                Prop::MoonBench => light(0, 12, 46, [210, 170, 90]),
-                Prop::Door => light(0, 26, 64, [230, 120, 170]),
-                Prop::Stairs => light(48, 34, 70, [90, 170, 220]),
-                Prop::Skull => light(3, 22, 40, [70, 110, 200]),
-                Prop::PaperBoat => light(28, 32, 48, [240, 180, 90]),
-                Prop::Fire => fires.push((o.x, o.y)),
-                _ => {}
-            }
-        }
-
-        let mut floating = Vec::new();
-        for ty in 0..H {
-            for tx in 0..W {
-                let r = hash(tx, ty, 93);
-                let (x, y) = (tx * TILE, ty * TILE);
-                let clear = (-1..=1).all(|d| map.tile(tx, ty + d).is_water())
-                    && (-1..=2).all(|d| map.tile(tx + d, ty).is_water());
-                let warm = ground.warm[(y * WORLD_W + x) as usize] > 128;
-                let pick = (r / 7) as usize % 4 + if warm { 0 } else { 4 };
-                match map.tile(tx, ty) {
-                    Tile::Reeds => {
-                        // Reeds stand together in clumps.
-                        let thick = noise(tx, ty, 3, 99);
-                        for k in 0..if thick > 0.56 { 2 } else { (thick > 0.4) as i32 } {
-                            let jump = hash(tx, ty + k * 100, 94) as i32 & 0xFFFF;
-                            let v = (jump / 200) as usize % REEDS;
-                            standing.push(Standing {
-                                sprite: first_reed + v,
-                                kind: None,
-                                look: v,
-                                flip: jump % 2 == 0,
-                                x: x + 2 + jump % 12,
-                                y: y + 6 + jump / 16 % 10,
-                            });
-                        }
-                        if clear && r % 6 == 0 {
-                            floating.push((pick, x, y));
-                        }
-                    }
-                    // Pads and ice drift together in fields, with open water between.
-                    Tile::Shallow | Tile::Deep if clear => {
-                        let field = noise(tx, ty, 7, 98) > if warm { 0.7 } else { 0.62 };
-                        let over_moon = (x - MOON.0).pow(2) + (y - MOON.1).pow(2) < (MOON.2 + 14).pow(2);
-                        if field && !over_moon && r % if warm { 4 } else { 3 } == 0 {
-                            floating.push((pick, x + r as i32 / 32 % 9 - 4, y + r as i32 / 512 % 9 - 4));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        standing.sort_by_key(|s| (s.front(), s.x));
-
-        let gaps = (0..WORLD_H)
-            .map(|y| {
-                let row = (y * WORLD_W) as usize;
-                let open = |x: i32| ground.land[row + x as usize] < OPAQUE && ground.depth[row + x as usize] == 0;
-                let mut found: Vec<(i32, i32)> = Vec::new();
-                for x in (0..WORLD_W).filter(|&x| open(x)) {
-                    match found.last_mut() {
-                        Some(gap) if gap.1 == x => gap.1 += 1,
-                        _ => found.push((x, x + 1)),
-                    }
-                }
-                found
-            })
-            .collect();
-
         Scene {
-            map,
+            place: Place::new(Map::lake()),
+            lake: None,
             frame: Canvas::new(width, height),
-            ground,
-            sprites,
-            standing,
+            plan: None,
+            sprites: Sprites::default(),
             walkers: Vec::new(),
             lilies: (0..8).map(art_props::lily).collect(),
-            floating,
             whale: art_props::whale(),
-            lamps,
-            fires,
-            sleeper,
+            fish: HashMap::new(),
+            pieces: Vec::new(),
             noise: Textures::new(),
             backdrop: Backdrop::new(width, height),
-            gaps,
             glow: lights(width, height),
             halos: HashMap::new(),
             mood: Mood::new(width, height),
+            left_behind: None,
+            cages: [art_hold::cage(false), art_hold::cage(true)],
         }
+    }
+
+    /// Goes to an isle. The ground of the last one makes room first.
+    pub fn show_isle(&mut self, map: Map) {
+        if self.place.map.is_lake() {
+            let isle = Place::new(map);
+            self.lake = Some(std::mem::replace(&mut self.place, isle));
+        } else {
+            self.place.repaint(map);
+        }
+        self.backdrop.forget_all();
+    }
+
+    pub fn show_lake(&mut self) {
+        if let Some(lake) = self.lake.take() {
+            self.place = lake;
+            self.backdrop.forget_all();
+        }
+    }
+
+    /// The map of the isle has changed a little, see `Place::change`.
+    pub fn change(&mut self, map: Map, ground: &[(i32, i32)], ways: &[(i32, i32)]) {
+        if let Some(area) = self.place.change(map, ground, ways) {
+            self.backdrop.forget(area);
+        }
+    }
+
+    /// All of the isle looks different.
+    pub fn repaint(&mut self, map: Map) {
+        self.place.repaint(map);
+        self.backdrop.forget_all();
     }
 
     pub fn resize(&mut self, width: i32, height: i32) {
@@ -380,10 +308,9 @@ impl Scene {
     /// from 0.0 to 1.0. The music follows these.
     pub fn surroundings(&self, (x, y): (i32, i32), now_ms: u64) -> [f32; 3] {
         let near = |px: i32, py: i32, reach: f32| (1.0 - ((px - x) as f32).hypot((py - y) as f32) / reach).max(0.0);
-        let i = y.clamp(0, WORLD_H - 1) * WORLD_W + x.clamp(0, WORLD_W - 1);
         [
-            self.ground.warm[i as usize] as f32 / 255.0,
-            self.fires.iter().map(|f| near(f.0, f.1, 230.0)).fold(0.0, f32::max),
+            self.place.map.warmth(x.div_euclid(TILE), y.div_euclid(TILE)),
+            self.place.near_fire(near),
             Self::whale_at(now_ms).map_or(0.0, |w| near(w.0, w.1, 900.0)),
         ]
     }
@@ -403,19 +330,24 @@ impl Scene {
         self.draw_glints(cam, view.clock, &hour);
         self.draw_floating(cam, view.clock);
         self.draw_ripples(cam, view, pups);
+        self.draw_flat(cam, view);
+        self.draw_grid(cam, &hour);
         self.draw_mark(cam, view);
         self.draw_whale(cam, view, true);
         self.draw_standing(cam, view, pups, toys);
         self.draw_whale(cam, view, false);
         self.draw_smoke(cam, view.clock);
         self.draw_fog(cam, &hour);
-        self.draw_jellies(cam, view.clock);
+        if self.place.map.is_lake() {
+            self.draw_jellies(cam, view.clock);
+        }
         self.draw_drifting(cam, view);
         self.light_up(cam, view, &hour, pups, toys);
-        self.mood.lay(&mut self.frame, cam, view, &hour, &self.ground, &self.backdrop, &self.glow);
+        self.mood.lay(&mut self.frame, cam, view, &hour, &self.place.ground, &self.backdrop, &self.glow);
         self.draw_rain(cam, view);
         self.draw_notes(cam, view, toys);
         self.cut_walkers();
+        self.draw_plan(cam, view);
         self.draw_overhead(cam, view, pups);
     }
 
@@ -473,14 +405,16 @@ impl Scene {
     }
 
     fn draw_ground(&mut self, cam: (i32, i32), view: &View, hour: &Hour) {
-        self.backdrop.follow(cam, &Painter::new(&self.ground, &self.noise, view, hour));
+        let painter = Painter::new(&self.place.ground, &self.noise, view, hour);
+        let painter = if self.place.map.is_lake() { painter.with_moon(view) } else { painter };
+        self.backdrop.follow(cam, &painter);
         let heavens = sky(view.minute);
         let night = (hour.dark * 256.0) as i32;
         let w = self.frame.w;
         for sy in 0..self.frame.h {
             let (y, from) = (sy + cam.1, (sy * w) as usize);
             self.backdrop.copy_colors(y, &mut self.frame.px[from..][..w as usize]);
-            for &(left, right) in &self.gaps[y as usize] {
+            for &(left, right) in &self.place.gaps[y as usize] {
                 for sx in (left - cam.0).max(0)..(right - cam.0).min(w) {
                     let color =
                         self.sky_at(sx + cam.0 * 3 / 5, sy + cam.1 * 3 / 5, view.clock as i32, &heavens, night);
@@ -508,27 +442,36 @@ impl Scene {
 
     fn water_depth(&self, x: i32, y: i32) -> u8 {
         let inside = (0..WORLD_W).contains(&x) && (0..WORLD_H).contains(&y);
-        if inside { self.ground.depth[(y * WORLD_W + x) as usize] } else { 0 }
+        if inside { self.place.ground.depth[(y * WORLD_W + x) as usize] } else { 0 }
     }
 
     fn is_warm(&self, x: i32, y: i32) -> bool {
         let (x, y) = (x.clamp(0, WORLD_W - 1), y.clamp(0, WORLD_H - 1));
-        self.ground.warm[(y * WORLD_W + x) as usize] > 128
+        self.place.ground.warm[(y * WORLD_W + x) as usize] > 128
     }
 
     /// Fish gliding under the surface: dark by day, softly glowing at night.
     fn draw_fish_shadows(&mut self, cam: (i32, i32), clock: u32, hour: &Hour) {
-        for n in 0..46 {
+        let lake = self.place.map.is_lake();
+        // In ponds the fish stay near a place that is known to be water, and
+        // so most of the places looked at have none.
+        let count = if lake { 46 } else { 160 };
+        for n in 0..count {
             let part = |k: i32| hash(n, k, 96) as f32 / u32::MAX as f32;
             let home = (260.0 + part(1) * 1000.0, 270.0 + part(2) * 520.0);
+            let depth = self.water_depth(home.0 as i32, home.1 as i32);
+            if !lake && depth <= 40 {
+                continue;
+            }
             let t = clock as f32 / (5200.0 + part(3) * 5000.0) + part(4) * 9.0;
-            let (rx, ry) = (40.0 + part(5) * 70.0, 14.0 + part(6) * 26.0);
+            let room = if lake { 1.0 } else { 0.4 };
+            let (rx, ry) = ((40.0 + part(5) * 70.0) * room, (14.0 + part(6) * 26.0) * room);
             let (x, y) = (home.0 + t.sin() * rx, home.1 + (t * 1.7).cos() * ry);
             let (vx, vy) = (t.cos() * rx, -(t * 1.7).sin() * 1.7 * ry);
             let speed = (vx * vx + vy * vy).sqrt().max(0.01);
             let (ux, uy) = (vx / speed, vy / speed);
             // A few are far too big for this lake.
-            let half = if n % 15 == 0 { 17 } else { 4 + (part(7) * 6.0) as i32 };
+            let half = if lake && n % 15 == 0 { 17 } else { 4 + (part(7) * 6.0) as i32 };
             let wiggle = (clock as f32 / if half > 12 { 420.0 } else { 160.0 } + part(8) * 6.0).sin();
             let tint = [0x9FF3E4, 0xF7B8DC, 0xBFC2FF][n as usize % 3];
             let reach = half * 3 / 2 + 2;
@@ -589,7 +532,7 @@ impl Scene {
                     let (px, py) = (x + dx, y + dy);
                     let (fx, fy) = (px - cam.0, py - cam.1);
                     let open = self.water_depth(px, py) > 20
-                        && self.ground.land[(py * WORLD_W + px) as usize] != SHADED;
+                        && self.place.ground.land[(py * WORLD_W + px) as usize] != SHADED;
                     if half == 0 || !open || !self.frame.solid(fx, fy) {
                         continue;
                     }
@@ -597,7 +540,7 @@ impl Scene {
                     let lit = mix(under & 0xFF_FFFF, FOAM, strength);
                     if under < OPAQUE || night > 0 {
                         let tint = if self.is_warm(px, py) { 0xFFD2E4 } else { 0xA6F4F2 };
-                        let base = if under < OPAQUE { under } else { lit_by(lit, hour.at(self.ground.warm[(py * WORLD_W + px) as usize] as i32)) };
+                        let base = if under < OPAQUE { under } else { lit_by(lit, hour.at(self.place.ground.warm[(py * WORLD_W + px) as usize] as i32)) };
                         self.frame.glow(fx, fy, mix(base & 0xFF_FFFF, tint, night * strength / 116));
                     } else {
                         self.frame.set(fx, fy, lit);
@@ -608,7 +551,7 @@ impl Scene {
     }
 
     fn draw_floating(&mut self, cam: (i32, i32), clock: u32) {
-        for &(kind, x, y) in &self.floating {
+        for &(kind, x, y) in &self.place.floating {
             let drift = ((clock as f32 / 1700.0 + x as f32).sin() * 1.3).round() as i32;
             self.frame.draw(&self.lilies[kind], x - cam.0 + drift - 6, y - cam.1 - 4, false);
         }
@@ -692,27 +635,58 @@ impl Scene {
     fn draw_standing(&mut self, cam: (i32, i32), view: &View, pups: &[PupView], toys: &[ToyView]) {
         self.walkers.clear();
         let mut order: Vec<Mover> = toys.iter().map(Mover::Toy).chain(pups.iter().map(Mover::Pup)).collect();
+        for hold in &view.holds {
+            if hold.cage {
+                order.extend([Mover::Cage(hold, false), Mover::Cage(hold, true)]);
+            } else if hold.age >= 0 {
+                order.push(Mover::Leash(hold));
+            }
+        }
         order.sort_by_key(Mover::y);
         let mut next = order.into_iter().peekable();
-        let standing = std::mem::take(&mut self.standing);
+        let standing = std::mem::take(&mut self.place.standing);
+        let lifted = self.plan.as_ref().and_then(|p| p.lifted);
         let (top, bottom) = (cam.1 - 110, cam.1 + self.frame.h + 150);
         for s in &standing {
             while let Some(m) = next.next_if(|m| m.y() <= s.front()) {
                 self.draw_mover(cam, view, m);
             }
-            if s.y > top && s.y < bottom && s.x > cam.0 - 110 && s.x < cam.0 + self.frame.w + 110 {
+            let near = s.y > top && s.y < bottom && s.x > cam.0 - 110 && s.x < cam.0 + self.frame.w + 110;
+            if near && (s.id == 0 || Some(s.id) != lifted) {
                 self.draw_prop(cam, view, s);
             }
         }
         for m in next {
             self.draw_mover(cam, view, m);
         }
-        self.standing = standing;
+        self.place.standing = standing;
         self.each_walker_pixel(|p, now| *p = if *p == now { now } else { 0 });
+    }
+
+    fn draw_leash(&mut self, cam: (i32, i32), hold: &HoldView) {
+        let here = |end: art_hold::End| art_hold::End { x: end.x - cam.0, y: end.y - cam.1, ..end };
+        if let Some((by, tint)) = hold.by {
+            art_hold::bind(&mut self.frame, here(by), here(hold.held), tint);
+        }
+    }
+
+    fn draw_cage(&mut self, cam: (i32, i32), hold: &HoldView, front: bool) {
+        let lift = if hold.gone > 0 { Some(art_hold::rise(hold.gone)) } else { art_hold::fall(hold.age) };
+        let Some(lift) = lift else { return };
+        let shake = if hold.shake { hold.age / 45 % 2 * 2 - 1 } else { 0 };
+        let (x, y) = (hold.held.x - cam.0, hold.held.y - cam.1);
+        if !front {
+            self.shadow(x, y + 3, (25 - lift / 9).max(6));
+        }
+        let cages = std::mem::take(&mut self.cages);
+        self.frame.draw(&cages[front as usize], x + shake - art_hold::FEET.0, y - lift - art_hold::FEET.1, false);
+        self.cages = cages;
     }
 
     fn draw_mover(&mut self, cam: (i32, i32), view: &View, mover: Mover) {
         match mover {
+            Mover::Leash(h) => self.draw_leash(cam, h),
+            Mover::Cage(h, front) => self.draw_cage(cam, h, front),
             Mover::Pup(p) => match p.between {
                 Some(part) => self.draw_walker(cam, view, p, part),
                 None => self.draw_pup(cam, view, p),
@@ -766,82 +740,78 @@ impl Scene {
         });
     }
 
-    fn draw_prop(&mut self, cam: (i32, i32), view: &View, it: &Standing) {
-        let (x, y) = (it.x, it.y);
-        let (sx, sy) = (x - cam.0, y - cam.1);
-        let shadow = self.sprites[it.sprite].shadow;
-        if shadow > 0 {
-            self.shadow(sx + shadow / 5, sy - 1, shadow);
+    /// Rugs and the like lie under everybody's feet.
+    fn draw_flat(&mut self, cam: (i32, i32), view: &View) {
+        let flat = std::mem::take(&mut self.place.flat);
+        let lifted = self.plan.as_ref().and_then(|p| p.lifted);
+        for it in flat.iter().filter(|it| Some(it.id) != lifted) {
+            self.draw_prop(cam, view, it);
         }
-        let sprites = std::mem::take(&mut self.sprites);
-        let s = &sprites[it.sprite];
-        let foot = if it.flip { s.art.w - 1 - s.foot.0 } else { s.foot.0 };
-        let (left, up) = (sx - foot, sy - s.foot.1);
+        self.place.flat = flat;
+    }
+
+    fn draw_prop(&mut self, cam: (i32, i32), view: &View, it: &Standing) {
+        let (sx, sy) = (it.x - cam.0, it.y - cam.1);
+        let mut sprites = std::mem::take(&mut self.sprites);
+        let s = sprites.get(it.picture);
+        if s.shadow > 0 && !it.kind().is_some_and(Prop::is_flat) {
+            self.shadow(sx + s.shadow / 5, sy - 1, s.shadow);
+        }
         // See-through while the player stands behind it, or two pups who kiss.
         let pairs = view.deeds.iter().flat_map(|d| [d.a, d.b]).map(|(x, y)| (x, y + 13));
-        let faded = s.art.h > 40
-            && !matches!(it.kind, Some(Prop::Islet | Prop::Rib))
-            && view.me.into_iter().chain(pairs).any(|(mx, my)| {
-                my < y - 4 && my - 8 > y - s.art.h && (mx - x).abs() < s.art.w / 2 - 4
-            });
-        let wind = view.clock as f32 / 1000.0;
-        let gust = 0.75 + (wind * 0.37 + x as f32 * 0.004).sin() * 0.35 + view.rain * 0.5;
-        let lift = ((wind * 1.1 + x as f32 * 0.7).sin() * s.hover.1).round() as i32;
-        let split = s.hover.0 + lift;
-        let paint = |frame: &mut Canvas| {
-            for row in lift.min(0)..s.art.h {
-                // The hovering part moves as one, the rows at its edge stretch.
-                let from = if row < split { row - lift } else { row };
-                let height = (s.foot.1 - row).max(0) as f32 / s.art.h as f32;
-                let wave = (wind * 1.5 + x as f32 * 0.03 + row as f32 * 0.05).sin();
-                let shift = (wave * gust * s.sway * height * height).round() as i32;
-                for col in 0..s.art.w {
-                    let p = s.art.get(if it.flip { s.art.w - 1 - col } else { col }, from);
-                    if p < LIT {
-                        continue;
-                    }
-                    let (px, py) = (left + col + shift, up + row);
-                    match (faded, p >= OPAQUE) {
-                        (true, _) => frame.blend(px, py, p & 0xFF_FFFF, 96),
-                        (_, true) => frame.set(px, py, p & 0xFF_FFFF),
-                        _ => frame.glow(px, py, p),
-                    }
-                }
-            }
-        };
+        let faded = self.plan.is_none() && view.me.into_iter().chain(pairs).any(|feet| hides(it, s, feet));
+        let breeze = Breeze::over(it, s, view);
         if faded {
-            self.see_through(paint);
+            self.see_through(|frame| each_pixel(s, it, cam, &breeze, |x, y, p| frame.blend(x, y, p & 0xFF_FFFF, 96)));
         } else {
-            paint(&mut self.frame);
+            let frame = &mut self.frame;
+            each_pixel(s, it, cam, &breeze, |x, y, p| {
+                if p >= OPAQUE { frame.set(x, y, p & 0xFF_FFFF) } else { frame.glow(x, y, p) }
+            });
+            self.grow_over(cam, it, s);
         }
-        // Blades of the ground itself grow over the feet.
-        for &(col, row) in &s.roots {
-            let wx = x - foot + if it.flip { s.art.w - 1 - col } else { col };
-            let wy = y - s.foot.1 + row;
-            let soil = (wy + 2).clamp(0, WORLD_H - 1) * WORLD_W + wx.clamp(0, WORLD_W - 1);
-            let soil = self.ground.land[soil as usize];
-            let wild = matches!(self.map.tile_at(wx, wy + 2), Tile::Moss | Tile::Bloom);
-            if soil < OPAQUE || faded || !wild {
-                continue;
-            }
-            for k in 0..(hash(wx, y, 108) % 5) as i32 - 1 {
-                self.frame.set(wx - cam.0, wy - cam.1 - k, shade(soil & 0xFF_FFFF, 94 + k * 9));
-            }
-        }
-        match it.kind {
+        match it.kind() {
             Some(Prop::Fire) => self.draw_flames(sx, sy - 11, view),
             Some(Prop::Watcher) => self.draw_eye(cam, view, it),
-            Some(Prop::Islet) if it.look == 3 => {
-                self.draw_fall(sx + if it.flip { -FALL.0 } else { FALL.0 }, sy + FALL.1 + lift, view.clock);
+            Some(Prop::Islet) if it.look() == 3 => {
+                self.draw_fall(sx + if it.flip { -FALL.0 } else { FALL.0 }, sy + FALL.1 + breeze.lift, view.clock);
             }
             Some(Prop::PaperBoat) => {
                 let sway = (view.clock as f32 / 1400.0).sin();
-                self.ring(cam, x, y - 1, 25.0 + sway * 2.0, 110);
-                self.ring(cam, x, y - 1, 31.0 - sway * 2.0, 60);
+                self.ring(cam, it.x, it.y - 1, 25.0 + sway * 2.0, 110);
+                self.ring(cam, it.x, it.y - 1, 31.0 - sway * 2.0, 60);
             }
+            _ if !faded => self.draw_what_moves(cam, view, it),
             _ => {}
         }
         self.sprites = sprites;
+    }
+
+    /// Water, flames or a fish on something that somebody built.
+    fn draw_what_moves(&mut self, cam: (i32, i32), view: &View, it: &Standing) {
+        let Some(kind) = it.kind() else { return };
+        let species = fish::get(it.fish).filter(|_| it.fish != NO_FISH);
+        let fish = species.map(|s| &*self.fish.entry(it.fish).or_insert_with(|| art_fish::draw(s, it.fish)));
+        let foot = (it.x - cam.0, it.y - cam.1);
+        art_decor::draw_moving(&mut self.frame, kind, it.look(), &Moving { foot, flip: it.flip, clock: view.clock, fish });
+    }
+
+    /// Blades of the ground itself grow over the feet.
+    fn grow_over(&mut self, cam: (i32, i32), it: &Standing, s: &Sprite) {
+        let foot = if it.flip { s.art.w - 1 - s.foot.0 } else { s.foot.0 };
+        for &(col, row) in &s.roots {
+            let wx = it.x - foot + if it.flip { s.art.w - 1 - col } else { col };
+            let wy = it.y - s.foot.1 + row;
+            let soil = (wy + 2).clamp(0, WORLD_H - 1) * WORLD_W + wx.clamp(0, WORLD_W - 1);
+            let soil = self.place.ground.land[soil as usize];
+            let wild = matches!(self.place.map.tile_at(wx, wy + 2), Tile::Moss | Tile::Bloom);
+            if soil < OPAQUE || !wild {
+                continue;
+            }
+            for k in 0..(hash(wx, it.y, 108) % 5) as i32 - 1 {
+                self.frame.set(wx - cam.0, wy - cam.1 - k, shade(soil & 0xFF_FFFF, 94 + k * 9));
+            }
+        }
     }
 
     /// Water that pours off an islet and turns to mist.
@@ -860,7 +830,7 @@ impl Scene {
     /// The eye of a standing stone: it opens now and then, always when the
     /// player comes near, and looks at them.
     fn draw_eye(&mut self, cam: (i32, i32), view: &View, it: &Standing) {
-        let (x, eye) = (it.x, watcher_eye(it.look, it.flip));
+        let (x, eye) = (it.x, watcher_eye(it.look(), it.flip));
         let (ex, ey) = (x + eye.0, it.y + eye.1);
         let me = view.me.map(|(mx, my)| ((mx - ex) as f32, (my - 16 - ey) as f32));
         let far = me.map_or(f32::MAX, |(dx, dy)| (dx * dx + dy * dy).sqrt());
@@ -924,7 +894,10 @@ impl Scene {
         if x < -160 || y < -160 || x > self.frame.w + 160 || y > self.frame.h + 160 {
             return;
         }
-        self.shadow(x, y, 8);
+        // Whoever sits high up throws no shadow on the seat.
+        if p.lift == 0 {
+            self.shadow(x, y, 8);
+        }
         let behind = p.line.is_some_and(|l| l.bobber.1 < p.y - 12);
         if let Some(line) = p.line.filter(|_| behind) {
             self.draw_line(cam, view.clock, p, line);
@@ -950,7 +923,7 @@ impl Scene {
     fn draw_line(&mut self, cam: (i32, i32), clock: u32, p: &PupView, line: LineView) {
         let [rod, handle, float] = line.colors;
         let (bx, by) = (line.bobber.0 - cam.0, line.bobber.1 - cam.1);
-        let (px, py) = (p.x - cam.0, p.y - cam.1);
+        let (px, py) = (p.x - cam.0, p.y - cam.1 - p.lift);
         let (dx, dy) = ((bx - px) as f32, (by - py) as f32);
         let far = (dx * dx + dy * dy).sqrt().max(1.0);
         let (ux, uy) = (dx / far, dy / far);
@@ -1096,9 +1069,9 @@ impl Scene {
     }
 
     fn draw_smoke(&mut self, cam: (i32, i32), clock: u32) {
-        let (hx, hy) = self.sleeper;
-        let mut sources = vec![(hx + SLEEPER_CHIMNEY.0, hy + SLEEPER_CHIMNEY.1, 3.6)];
-        sources.extend(self.fires.iter().map(|f| (f.0, f.1 - 32, 2.0)));
+        let chimney = self.place.sleeper.map(|s| (s.0 + SLEEPER_CHIMNEY.0, s.1 + SLEEPER_CHIMNEY.1, 3.6));
+        let mut sources: Vec<(i32, i32, f32)> = chimney.into_iter().collect();
+        sources.extend(self.place.fires.iter().map(|f| (f.0, f.1 - 32, 2.0)));
         for (x, y, size) in sources {
             for n in 0..7 {
                 let life = 5600.0;
@@ -1116,6 +1089,7 @@ impl Scene {
                 }
             }
         }
+        let Some((hx, hy)) = self.place.sleeper else { return };
         // The sleeper dreams.
         for n in 0..3 {
             let life = 5400;
@@ -1142,7 +1116,7 @@ impl Scene {
             for part in self.backdrop.mist(y) {
                 for (p, &thick) in row[x..].iter_mut().zip(part) {
                     if thick > 0 {
-                        let warm = self.ground.warm[(y * WORLD_W + cam.0) as usize + x] as i32;
+                        let warm = self.place.ground.warm[(y * WORLD_W + cam.0) as usize + x] as i32;
                         *p = misty(*p, thick as i32, warm, hour);
                     }
                     x += 1;
@@ -1202,10 +1176,11 @@ impl Scene {
             let flicker = (hash(view.clock as i32 / 110, 0, 101) % 9) as i32;
             let pulse = |l: &Light| 1.0 + (view.clock as f32 / 1100.0 + l.x as f32).sin() * 0.07;
             let mut lights: Vec<Light> = self
+                .place
                 .lamps
                 .iter()
                 .map(|l| Light { color: l.color.map(|c| (c as f32 * pulse(l)) as i32), ..*l })
-                .chain(self.fires.iter().map(|&(x, y)| Light {
+                .chain(self.place.fires.iter().map(|&(x, y)| Light {
                     x,
                     y: y - 14,
                     radius: 116 + flicker,
@@ -1248,7 +1223,8 @@ impl Scene {
                 let level = fade[(x - cx).unsigned_abs() as usize];
                 if level > 0 {
                     let add = steps[(level as usize + bayer(x + cam.0, y + cam.1) as usize) >> 4 & 15];
-                    *g = std::array::from_fn(|c| g[c] + add[c]);
+                    // Somebody may put very many lamps in one place.
+                    *g = std::array::from_fn(|c| g[c].saturating_add(add[c]));
                 }
             }
         }
@@ -1274,7 +1250,8 @@ impl Scene {
     /// Bites, prizes and emotes, drawn after the light so they are easy to see.
     fn draw_overhead(&mut self, cam: (i32, i32), view: &View, pups: &[PupView]) {
         for p in pups {
-            let (x, y) = (p.x - cam.0, p.y - cam.1 - if p.sitting { 34 } else { 36 });
+            let tall = if p.caged { 64 } else if p.sitting { 34 } else { 36 };
+            let (x, y) = (p.x - cam.0, p.y - cam.1 - tall);
             if let Some(Prize { art: fish, age, lasts, from }) = p.prize {
                 // Jumps out of the water in an arc, hangs in the air and
                 // sinks away.
@@ -1369,6 +1346,64 @@ impl Scene {
             }
             self.frame.blend(x - 1, y + 1, color, 90);
             self.frame.blend(x + 1, y + 1, color, 90);
+        }
+    }
+}
+
+/// Whether something in front of these feet hides who stands there.
+fn hides(it: &Standing, s: &Sprite, (x, y): (i32, i32)) -> bool {
+    let (tall, reach) = match it.picture {
+        Picture::Thing(Prop::Islet | Prop::Rib, _) | Picture::Reeds(_) => return false,
+        // Low fences hide nobody, and beside the pup some more of a high wall
+        // opens, or it would only be seen through a slit.
+        Picture::Wall(..) if s.foot.1 < 25 => return false,
+        Picture::Wall(..) => (s.foot.1, 23),
+        _ if s.art.h <= 40 => return false,
+        _ => (s.art.h, s.art.w / 2 - 4),
+    };
+    y < it.y - 4 && y - 8 > it.y - tall && (x - it.x).abs() < reach
+}
+
+/// How the wind bends something at one moment, and lifts what hovers.
+struct Breeze {
+    wind: f32,
+    gust: f32,
+    lift: i32,
+    /// The hovering part moves as one, the rows at its edge stretch.
+    split: i32,
+}
+
+impl Breeze {
+    fn over(it: &Standing, s: &Sprite, view: &View) -> Self {
+        let wind = view.clock as f32 / 1000.0;
+        let gust = 0.75 + (wind * 0.37 + it.x as f32 * 0.004).sin() * 0.35 + view.rain * 0.5;
+        let lift = ((wind * 1.1 + it.x as f32 * 0.7).sin() * s.hover.1).round() as i32;
+        Breeze { wind, gust, lift, split: s.hover.0 + lift }
+    }
+}
+
+/// Shows every pixel of a thing with its place on the frame.
+fn each_pixel(s: &Sprite, it: &Standing, cam: (i32, i32), breeze: &Breeze, mut put: impl FnMut(i32, i32, u32)) {
+    let foot = if it.flip { s.art.w - 1 - s.foot.0 } else { s.foot.0 };
+    let (left, up) = (it.x - cam.0 - foot, it.y - cam.1 - s.foot.1);
+    let width = s.art.w as usize;
+    // Most things stand still, and there may be hundreds of them.
+    let sways = s.sway * breeze.gust != 0.0;
+    for row in breeze.lift.min(0)..s.art.h {
+        let from = if row < breeze.split { row - breeze.lift } else { row };
+        if !(0..s.art.h).contains(&from) {
+            continue;
+        }
+        let shift = if sways {
+            let height = (s.foot.1 - row).max(0) as f32 / s.art.h as f32;
+            let wave = (breeze.wind * 1.5 + it.x as f32 * 0.03 + row as f32 * 0.05).sin();
+            (wave * breeze.gust * s.sway * height * height).round() as i32
+        } else {
+            0
+        };
+        let pixels = &s.art.px[from as usize * width..][..width];
+        for (col, p) in (0..).zip(pixels).filter(|(_, p)| **p >= LIT) {
+            put(left + if it.flip { s.art.w - 1 - col } else { col } + shift, up + row, *p);
         }
     }
 }
@@ -1472,25 +1507,25 @@ impl Moon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pup_shared::proto::Dir;
     use crate::art_pup::Frame;
     use pup_shared::look::Look;
-    use pup_shared::proto::Dir;
-
+    
     #[test]
     fn walkers_lie_exactly_where_they_were_cut_out() {
         let art = art_pup::draw(&Look::default(), Dir::Right, Frame::Walk(1), false);
         let mut scene = Scene::new(200, 150);
-        let (x, y) = scene.map.spawn;
+        let (x, y) = scene.place.map.spawn;
         // In the open, behind each other, at the edge and behind a tree.
-        let tree = scene.standing.iter().find(|s| s.kind == Some(Prop::CloudTree)).map(|s| (s.x, s.y)).unwrap();
+        let tree = scene.place.standing.iter().find(|s| s.kind() == Some(Prop::CloudTree)).map(|s| (s.x, s.y)).unwrap();
         for places in [vec![(x, y)], vec![(x, y), (x + 9, y + 6)], vec![(x - 98, y)], vec![(tree.0 + 5, tree.1 - 12)], vec![(tree.0, tree.1 - 14), (tree.0 + 6, tree.1 - 10)]] {
             let (ox, oy) = places[0];
             let corner = if places[0].0 == x - 98 { (x - 100, y - 75) } else { (ox - 100, oy - 75) };
-            let view = View { corner, clock: 41_300, now_ms: 1_795_400_300_000, minute: 1200.0, rain: 0.3, me: Some(places[0]), mark: None, deeds: Vec::new() };
+            let view = View { corner, clock: 41_300, now_ms: 1_795_400_300_000, minute: 1200.0, rain: 0.3, me: Some(places[0]), mark: None, deeds: Vec::new(), holds: Vec::new() };
             let mut picture = |between| {
                 let pups: Vec<PupView> = places
                     .iter()
-                    .map(|&(x, y)| PupView { x, y, front: y, lift: 0, asks: None, art: &art, sitting: false, line: None, emote: None, prize: None, exhaling: false, between })
+                    .map(|&(x, y)| PupView { x, y, front: y, lift: 0, asks: None, caged: false, art: &art, sitting: false, line: None, emote: None, prize: None, exhaling: false, between })
                     .collect();
                 scene.render(&view, &pups, &[]);
                 let mut whole = scene.frame.clone();

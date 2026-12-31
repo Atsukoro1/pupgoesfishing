@@ -1,6 +1,8 @@
 //! Saved games in SQLite. An account is known only by its recovery code, and
 //! only a hash of the code is stored.
 
+mod isles;
+
 use pup_shared::proto::LogEntry;
 use pup_shared::look::{Look, Slot};
 use pup_shared::voice::Voice;
@@ -14,10 +16,22 @@ pub struct Account {
     pub look: Look,
     pub voice: Voice,
     pub coins: u32,
-    /// Where the player left the game.
+    /// Where the player was last at the lake.
     pub at: Option<(u16, u16)>,
+    /// The isle where the player left the game, if it was on one.
+    pub stay: Option<Stay>,
     pub owned: Vec<(u8, u8)>,
     pub log: Vec<LogEntry>,
+}
+
+/// A place on an isle that a pup may come back to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stay {
+    /// The account that the isle belongs to.
+    pub isle: u32,
+    pub at: (u16, u16),
+    /// Who came by invitation may come back until then.
+    pub until: u64,
 }
 
 pub struct Db(Connection);
@@ -52,7 +66,33 @@ const SCHEMA: &str = "
 
 /// Changes to saved games since the first version, oldest first. SQLite counts
 /// in `user_version` how many of them a file has seen.
-const CHANGES: [&str; 1] = ["ALTER TABLE accounts ADD COLUMN voice BLOB"];
+const CHANGES: [&str; 2] = [
+    "ALTER TABLE accounts ADD COLUMN voice BLOB",
+    // `isle` and what follows it tell where on an isle a pup is.
+    "CREATE TABLE isles (
+        account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+        title   TEXT NOT NULL DEFAULT '',
+        open    INTEGER NOT NULL DEFAULT 0,
+        link    TEXT NOT NULL UNIQUE,
+        isle    BLOB NOT NULL
+    );
+    CREATE TABLE guests (
+        isle  INTEGER NOT NULL REFERENCES isles(account) ON DELETE CASCADE,
+        guest INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        trust INTEGER NOT NULL,
+        PRIMARY KEY (isle, guest)
+    ) WITHOUT ROWID;
+    CREATE INDEX guests_by_guest ON guests (guest);
+    CREATE TABLE broken_isles (
+        account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        found_ms INTEGER NOT NULL,
+        isle    BLOB NOT NULL
+    );
+    ALTER TABLE accounts ADD COLUMN isle INTEGER;
+    ALTER TABLE accounts ADD COLUMN isle_x INTEGER;
+    ALTER TABLE accounts ADD COLUMN isle_y INTEGER;
+    ALTER TABLE accounts ADD COLUMN isle_until INTEGER NOT NULL DEFAULT 0;",
+];
 
 /// What was free before everything got a price. Pups keep what they wear.
 const ONCE_FREE: [(Slot, u8); 6] = [
@@ -67,32 +107,33 @@ const ONCE_FREE: [(Slot, u8); 6] = [
 /// 32 symbols without the easily confused I, L, O and U.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
+/// Symbols that nobody can guess, with five random bits in each.
+fn random_symbols<const N: usize>() -> [char; N] {
+    let mut random = [0u8; N];
+    getrandom::fill(&mut random).expect("the operating system has no randomness");
+    random.map(|byte| ALPHABET[(byte % 32) as usize] as char)
+}
+
 /// A new code with 120 random bits, like `7K2M-…` in six groups of four.
 fn new_code() -> String {
-    let mut random = [0u8; 24];
-    getrandom::fill(&mut random).expect("the operating system has no randomness");
-    let mut code = String::new();
-    for (i, byte) in random.iter().enumerate() {
-        if i > 0 && i % 4 == 0 {
-            code.push('-');
-        }
-        code.push(ALPHABET[(byte % 32) as usize] as char);
-    }
-    code
+    let groups: Vec<String> = random_symbols::<24>().chunks(4).map(|group| group.iter().collect()).collect();
+    groups.join("-")
 }
 
 /// Accepts a retyped code: any case, any separators, O for 0 and I or L for 1.
-fn hash_code(code: &str) -> [u8; 32] {
-    let plain: String = code
-        .chars()
+fn plain_code(code: &str) -> String {
+    code.chars()
         .filter(char::is_ascii_alphanumeric)
         .map(|c| match c.to_ascii_uppercase() {
             'O' => '0',
             'I' | 'L' => '1',
             c => c,
         })
-        .collect();
-    Sha256::digest(plain.as_bytes()).into()
+        .collect()
+}
+
+fn hash_code(code: &str) -> [u8; 32] {
+    Sha256::digest(plain_code(code).as_bytes()).into()
 }
 
 impl Db {
@@ -164,6 +205,7 @@ impl Db {
             voice: Voice::of(id as u64),
             coins: 0,
             at: None,
+            stay: None,
             owned: Vec::new(),
             log: Vec::new(),
         };
@@ -174,11 +216,15 @@ impl Db {
         let found = self
             .0
             .query_row(
-                "SELECT id, name, look, coins, x, y, voice FROM accounts WHERE code_hash = ?1",
+                "SELECT id, name, look, coins, x, y, voice, isle, isle_x, isle_y, isle_until
+                 FROM accounts WHERE code_hash = ?1",
                 [hash_code(code)],
                 |r| {
                     let at = r.get::<_, Option<u16>>(4)?.zip(r.get::<_, Option<u16>>(5)?);
                     let voice: Option<Vec<u8>> = r.get(6)?;
+                    let isle = r.get::<_, Option<u32>>(7)?;
+                    let there = r.get::<_, Option<u16>>(8)?.zip(r.get::<_, Option<u16>>(9)?);
+                    let until = r.get::<_, i64>(10)? as u64;
                     let id: i64 = r.get(0)?;
                     Ok(Account {
                         id,
@@ -189,6 +235,7 @@ impl Db {
                             .unwrap_or_else(|| Voice::of(id as u64)),
                         coins: r.get(3)?,
                         at,
+                        stay: isle.zip(there).map(|(isle, at)| Stay { isle, at, until }),
                         owned: Vec::new(),
                         log: Vec::new(),
                     })
@@ -251,12 +298,24 @@ impl Db {
             .map(drop)
     }
 
-    pub fn save_exit(&self, account: i64, at: (u16, u16), now: u64) -> Result<()> {
+    /// Stores where a pup is at the lake, or was last, and on which isle it is
+    /// instead.
+    pub fn save_place(&self, account: i64, at: Option<(u16, u16)>, stay: Option<Stay>, now: u64) -> Result<()> {
         self.0
-            .execute(
-                "UPDATE accounts SET x = ?2, y = ?3, seen_ms = ?4 WHERE id = ?1",
-                params![account, at.0, at.1, now as i64],
-            )
+            .prepare_cached(
+                "UPDATE accounts SET x = ?2, y = ?3, isle = ?4, isle_x = ?5, isle_y = ?6, isle_until = ?7,
+                 seen_ms = ?8 WHERE id = ?1",
+            )?
+            .execute(params![
+                account,
+                at.map(|at| at.0),
+                at.map(|at| at.1),
+                stay.map(|s| s.isle),
+                stay.map(|s| s.at.0),
+                stay.map(|s| s.at.1),
+                stay.map_or(0, |s| s.until as i64),
+                now as i64
+            ])
             .map(drop)
     }
 }
@@ -275,14 +334,15 @@ mod tests {
         let look = pup_shared::look::presets()[4].1;
         let voice = Voice { kind: 2, pitch: 90, speed: 5, melody: 100 };
         db.save_profile(a.id, "Rex", &look, voice).unwrap();
-        db.save_exit(a.id, (700, 900), 2).unwrap();
+        let stay = Stay { isle: 9, at: (650, 480), until: 77 };
+        db.save_place(a.id, Some((700, 900)), Some(stay), 2).unwrap();
 
         // Retyped in lower case without the dashes.
         let typed = code.to_lowercase().replace('-', " ");
         let b = db.load(&typed).unwrap().expect("account not found");
         assert_eq!((b.id, b.name.as_str(), b.coins), (a.id, "Rex", 5));
         assert_eq!((b.look, b.voice), (look, voice));
-        assert_eq!(b.at, Some((700, 900)));
+        assert_eq!((b.at, b.stay), (Some((700, 900)), Some(stay)));
         assert_eq!(b.owned, vec![(2, 3)]);
         assert_eq!(b.log, vec![entry]);
     }
@@ -308,6 +368,37 @@ mod tests {
         rex.owned.sort();
         assert_eq!((rex.look, rex.coins, rex.voice), (look, 77, Voice::of(5)));
         assert_eq!(rex.owned, [(0, 1), (2, 4)], "the straw hat was free and is kept");
+    }
+
+    #[test]
+    fn pups_from_before_the_isles_keep_everything() {
+        let old = Connection::open_in_memory().unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        old.execute_batch(CHANGES[0]).unwrap();
+        old.pragma_update(None, "user_version", 1).unwrap();
+        let mut look = pup_shared::look::presets()[7].1;
+        look.put_on(Slot::Hat, 1);
+        let voice = Voice { kind: 1, pitch: 20, speed: 30, melody: 40 };
+        old.execute(
+            "INSERT INTO accounts (id, code_hash, name, look, coins, x, y, voice, created_ms, seen_ms)
+             VALUES (5, ?1, 'Žofka', ?2, 4321, 700, 900, ?3, 1, 2)",
+            params![hash_code("ABCD"), look.to_bytes(), voice.to_bytes()],
+        )
+        .unwrap();
+        old.execute_batch("INSERT INTO owned VALUES (5, 5, 3); INSERT INTO catches VALUES (5, 41, 9, 320, 1)").unwrap();
+
+        let mut db = Db::prepare(old).unwrap();
+        db.update().unwrap(); // a second start changes nothing
+        let pup = db.load("abcd").unwrap().unwrap();
+        assert_eq!((pup.name.as_str(), pup.look, pup.voice, pup.coins), ("Žofka", look, voice, 4321));
+        assert_eq!((pup.at, pup.stay), (Some((700, 900)), None));
+        // The hat that once was free is only a gift to pups of the first version.
+        assert_eq!(pup.owned, [(5, 3)]);
+        assert_eq!(pup.log, [LogEntry { species: 41, count: 9, best_mm: 320, shinies: 1 }]);
+        db.create_isle(5).unwrap();
+        db.save_isle(5, b"an isle").unwrap();
+        db.save_purchase(5, 6, 6, 4000).unwrap();
+        assert_eq!(db.load_isle(5).unwrap().unwrap().bytes, b"an isle");
     }
 
     #[test]

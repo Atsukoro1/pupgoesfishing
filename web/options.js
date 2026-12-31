@@ -17,10 +17,25 @@ const KEYS = [
   ["Emotes", "1", "to", "8"],
   ["The pup beside you", "E", "or a click"],
   ["Answer a pup", "Y", "or", "N"],
+  ["Slip out, or let go", "L"],
   ["Pup, book, toys, pups", "C", "B", "T", "P"],
+  ["Isles, building", "I", "H"],
   ["Sound, options", "M", "O"],
 ];
-const isKey = (word) => word.length === 1 || word === "Space" || word === "Enter";
+const BUILDING = [
+  ["Drawers", "1", "to", "7"],
+  ["Hand, broom", "V", "X"],
+  ["Turn it, wider brush", "R", "B"],
+  ["Another look", "the wheel"],
+  ["Move the view", "W", "A", "S", "D", "or right button"],
+  ["Empty the hand", "right click or", "Esc"],
+  ["Undo, redo", "Ctrl", "Z", "Y"],
+  ["Copy, take away", "Ctrl", "D", "Del"],
+  ["Done", "H"],
+];
+const isKey = (word) => word.length === 1 || ["Space", "Enter", "Ctrl", "Esc", "Del"].includes(word);
+const table = (keys) => el("dl.keys", {}, keys.map(([what, ...how]) => [
+  el("dt", {}, what), el("dd", {}, how.map((word) => el(isKey(word) ? "kbd" : "span", {}, word)))]));
 /** The pictures of the voices, in the order of `KINDS` in voice.rs. */
 const LOOKS = ["soft", "chirpy", "airy", "gruff", "kazoo", "squeaky"];
 
@@ -133,7 +148,7 @@ function askSwitch() {
       saved.set("alone", !saved.get("alone", false));
       node.setAttribute("aria-pressed", !saved.get("alone", false));
     },
-  }, "Pups may ask me for hugs and the like");
+  }, "Pups may ask me for hugs, leashes and the like, or to visit");
   return node;
 }
 
@@ -152,8 +167,8 @@ export function open({ onSound, askCode }) {
     el("div", {},
       el("section", {}, el("h3", {}, "Other pups"), askSwitch()),
       el("section.forkeys", {}, el("h3", {}, "Keys"),
-        el("dl.keys", {}, KEYS.map(([what, ...how]) => [
-          el("dt", {}, what), el("dd", {}, how.map((word) => el(isKey(word) ? "kbd" : "span", {}, word)))]))),
+        table(KEYS)),
+      el("section.forkeys", {}, el("h3", {}, "Keys at the workbench"), table(BUILDING)),
       el("section", {}, el("h3", {}, "Recovery code"),
         el("p", {}, "Brings your pup to another browser. Whoever has it can play as you."),
         el("div.row", {}, code,

@@ -31,7 +31,8 @@ const HELLO_WITHIN: Duration = Duration::from_secs(10);
 const SEND_WITHIN: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// Messages waiting for one player before the connection counts as stuck.
-const OUTBOX: usize = 512;
+/// Whoever comes to a full lake is told about every pup and its toy at once.
+const OUTBOX: usize = 1024;
 
 enum Command {
     Join {

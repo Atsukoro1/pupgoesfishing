@@ -54,10 +54,15 @@ export function start(id, list) {
   const game = seated();
   if (game?.started && game.outcome === null) toast("The connection was lost, and the game with it.");
   me = id;
-  out.clear();
   owned.clear();
-  forget();
   for (const [slot, row] of list) if (slot === SLOT) owned.add(row);
+  clear();
+}
+
+/** Somewhere else there are other toys, or none. */
+export function clear() {
+  out.clear();
+  forget();
   close();
   paintSign();
   paintShop();
