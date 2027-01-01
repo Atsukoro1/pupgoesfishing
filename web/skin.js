@@ -314,18 +314,79 @@ const disc = (size, { face, hi, lo, rim = C.ink }, lip = 3) => art(size, size, (
   }
 });
 
-/** Light around a catch. The second drawing is the first one turned a bit. */
-const rays = (turned) => art(100, 100, (box) => {
-  for (let y = 0; y < 100; y++) for (let x = 0; x < 100; x++) {
-    const [dx, dy] = [x - 49.5, y - 49.5];
-    const far = Math.hypot(dx, dy);
-    const beam = (((Math.atan2(dy, dx) / Math.PI) * 6 + (turned ? 0.5 : 0) + 12) % 1) < 0.5;
-    const thin = far > 44 ? (x + y) % 2 && x % 2 : far > 36 ? (x + y) % 2 : true;
-    if (far < 49 && beam && thin) box(far < 30 ? C.sunHi : C.sun, x, y);
-  }
+/** Light and dusk fall in few dithered steps, as they do in the game. */
+const DITHER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+/** The moon as it lies in the lake, bent by the waves: no line around it, only
+ *  a pale edge that fades into the water. A fish is held against it. */
+const moon = (r) => {
+  const size = r * 2 + 64;
+  const mid = size / 2;
+  // Never quite round, and a little different on every row.
+  const bent = (turn, n, much) => 1 + much * (Math.sin(turn * 2 + n) * 0.5 + Math.sin(turn * 3 + n * 2.3) * 0.35 + Math.sin(turn * 7 + n * 4.1) * 0.15);
+  const mix = (from, to, t) => [0, 1, 2].map((n) => from[n] + (to[n] - from[n]) * Math.max(0, Math.min(1, t)));
+  const seas = [[-0.36, -0.46, 0.27], [0.34, -0.56, 0.2], [0.58, 0.14, 0.24], [-0.66, 0.16, 0.16], [0.06, 0.58, 0.21], [-0.38, 0.6, 0.11], [0.02, -0.72, 0.08]];
+  return art(size, size, (box, c) => {
+    const picture = c.createImageData(size, size);
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const [dx, dy] = [x + 0.5 - mid + Math.round(Math.sin(y * 0.9) * 0.8), y + 0.5 - mid];
+      const grain = (DITHER[(y & 3) * 4 + (x & 3)] + 0.5) / 16;
+      const step = (v, steps) => (Math.floor(v * steps) + (v * steps % 1 > grain ? 1 : 0)) / steps;
+      const turn = Math.atan2(dy, dx);
+      const far = Math.hypot(dx, dy) / r;
+      const edge = bent(turn, 1, 0.05);
+      let [color, alpha] = [null, 1];
+      if (far < edge) {
+        // Warm in the middle, where the light comes through.
+        color = mix([255, 244, 222], [240, 215, 226], step(Math.min(1, far * 1.05), 6));
+        if (far > edge - 0.034 * bent(turn, 5, 0.7)) color = [226, 206, 242];
+        else for (const [n, [sx, sy, sr]] of seas.entries()) {
+          const [ax, ay] = [dx / r - sx, dy / r - sy];
+          if (Math.hypot(ax, ay) < sr * bent(Math.atan2(ay, ax), n * 1.7, 0.22)) color = mix([236, 216, 238], [215, 192, 236], step(Math.min(1, far * 1.1), 5));
+        }
+      } else if (far < edge + 0.11 * bent(turn, 3, 0.5)) {
+        [color, alpha] = [[196, 170, 240], 0.42];
+      } else {
+        const fade = Math.max(0, 1 - (far - edge) * r / 31);
+        [color, alpha] = [[222, 196, 246], step(0.36 * fade ** 1.8, 9)];
+      }
+      if (alpha <= 0) continue;
+      picture.data.set([...color, alpha * 255], (y * size + x) * 4);
+    }
+    c.putImageData(picture, 0, 0);
+    // Waves run over it, as over everything in the lake.
+    const rnd = dice(41);
+    for (let n = 0; n < r * 0.7; n++) {
+      const [x, y] = [rnd() * 2 - 1, rnd() * 2 - 1];
+      const long = 4 + Math.floor(rnd() * 7);
+      if (Math.hypot(x, y) < 0.98) box(n % 3 ? "#FFF3F4" : "#F3CFE8", Math.round(mid + x * r - long / 2), Math.round(mid + y * r), long, 1);
+    }
+  });
+};
+
+/** A paper lantern on the water, lit in one of five colours or dark. */
+const lantern = (light) => art(18, 20, (box) => {
+  const [hi, face, lo] = light ?? ["#5F539B", "#564A92", "#463B7C"];
+  // Round like a small barrel, the light behind the paper in its middle.
+  const wide = [5, 6, 7, 7, 8, 8, 8, 8, 8, 8, 7, 7, 6, 5];
+  box(C.ink, 5, 0, 8, 2);
+  wide.forEach((half, n) => {
+    const y = n + 2;
+    box(C.ink, 9 - half, y, half * 2, 1);
+    box(lo, 10 - half, y, half * 2 - 2, 1);
+    box(face, 11 - half, y, half * 2 - 4, 1);
+    const glow = [0, 0, 0, 2, 3, 4, 5, 5, 5, 5, 4, 4, 3, 0][n];
+    if (glow) box(hi, 9 - glow, y, glow * 2, 1);
+    if (n === 4 || n === 9) box(light ? face : lo, 10 - half, y, half * 2 - 2, 1);
+  });
+  box(C.ink, 1, 16, 16, 4);
+  box(light ? C.wood : "#6B5570", 2, 17, 14, 1);
+  box(light ? C.woodLo : "#574360", 2, 18, 14, 1);
 });
+const LIGHTS = [["#FFF4D6", "#FFCB92", "#E59A6B"], ["#F7FBD2", "#B5D979", "#86AA5E"], ["#F4F8FF", "#9DBDF2", "#7690D0"], ["#FFF0FA", "#DE9FE6", "#B071C4"], ["#FFFBE0", "#FFD062", "#E09A3C"]];
 
 export const RARITY_COLORS = ["#A79BB5", "#78BD62", "#5E9FE0", "#B871DB", "#F5B23C"];
+RARITY_COLORS.forEach((color, n) => document.documentElement.style.setProperty(`--rarity${n}`, color));
 const lighter = (hex, by) => `#${[1, 3, 5].map((n) => Math.round(parseInt(hex.slice(n, n + 2), 16) * (1 - by) + 255 * by).toString(16).padStart(2, "0")).join("")}`;
 const darker = (hex, by) => `#${[[1, 58], [3, 35], [5, 66]].map(([n, to]) => Math.round(parseInt(hex.slice(n, n + 2), 16) * (1 - by) + to * by).toString(16).padStart(2, "0")).join("")}`;
 
@@ -354,12 +415,14 @@ function pieces() {
     sheet: piece(20, 20, { r: 2, face: C.paper, hi: C.paper, lo: C.paperMid, lip: 1 }),
     thumb: piece(10, 20, { r: 2, face: C.wood, hi: C.woodHi, lo: C.woodLo, lip: 2 }),
     shelf: art(40, 12, (box) => { plank(box, 0, 0, 40, 9, 12); box("rgb(38 23 50 / 18%)", 0, 9, 40, 3); }),
-    rays0: rays(false), rays1: rays(true),
+    moon: moon(80), "moon-small": moon(46),
+    "lantern-off": lantern(),
   };
   [["#7FA9D8", "#F0A35E"], ["#5D4F9F", "#EC7867"], ["#D9986E", "#86C566"], ["#4F7F92", "#A99DEB"]].forEach(([shell, band], n) => {
     all[`tape${n}`] = cassette(shell, band, false);
     all[`tape${n}-turned`] = cassette(shell, band, true);
   });
+  LIGHTS.forEach((light, n) => { all[`lantern${n}`] = lantern(light); });
   [C.teal, C.leaf, C.paperDark, ...RARITY_COLORS].forEach((color, n) => { all[`flag${n}`] = flag(color, lighter(color, 0.45), darker(color, 0.35)); });
   for (const [name, shade] of Object.entries(shades)) {
     all[`button-${name}`] = piece(20, 20, { r: 4, lip: 3, ...shade });
@@ -383,6 +446,8 @@ document.documentElement.classList.add("painted");
 export function scale() {
   const zoom = Math.max(2, Math.min(6, Math.floor(Math.min(innerWidth / 600, innerHeight / 300)))) / 2;
   document.documentElement.style.setProperty("--zoom", zoom);
+  // Media queries know nothing of the zoom.
+  document.documentElement.classList.toggle("low", innerHeight / zoom <= 720);
   return zoom;
 }
 scale();

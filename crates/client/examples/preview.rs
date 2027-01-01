@@ -464,39 +464,17 @@ fn main() {
     }
 }
 
-use pup_shared::fish::{Extra, Pattern, Rarity, Shape, Species, Weather};
+use pup_shared::fish::{Pattern, Rarity, Shape, Species, Weather};
 
-const SHAPES: [Shape; 38] = {
-    use Shape::*;
-    [
-        Tiny, Slim, Deep, Round, Long, Eel, Flat, Whisker, Armored, Fancy, Seahorse, Ray, Puffer, Sword, Angler, Axolotl,
-        Squid, Crab, Turtle, Jelly, Shrimp, Snail, Frog, Whale, Duck, Dogfish, Letter, Teapot, Boat, Cloud, Key, Crescent,
-        Umbrella, Bones, Sock, Eye, Leaf, Comet,
-    ]
-};
-const PATTERNS: [Pattern; 20] = {
-    use Pattern::*;
-    [
-        Plain, Spots, Stripes, Bands, Scales, Gradient, Patches, Glow, Checks, Rings, Zigzag, Starry, Halves, Masked, Knit,
-        Marble, Scribble, Opal, Drip, Hearts,
-    ]
-};
-const EXTRAS: [Extra; 18] = {
-    use Extra::*;
-    [
-        Crown, Scarf, Lure, Wings, Sprig, Candle, Bubbles, Moustache, Toadstool, Starlet, Blossom, Nightcap, Bow,
-        Spectacles, Satchel, Notes, Steam, Icicles,
-    ]
-};
 const PALETTES: [[u32; 3]; 6] = [
     [0xE9A24E, 0xFFF0C8, 0x9C3F4E], [0x6FA8C9, 0xF1F7F5, 0xF2C94C], [0xD96F8E, 0xFFE3E0, 0x4C5B94],
     [0x7DB37A, 0xF3F0C2, 0xB5573A], [0x5B5F97, 0xC9CDEB, 0xFFD98A], [0xF0E6D2, 0xFFFFFF, 0x4A7FA8],
 ];
 
-fn sample(shape: Shape, pattern: Pattern, colors: [u32; 3], extra: Option<Extra>) -> Species {
+fn sample(shape: Shape, pattern: Pattern, colors: [u32; 3]) -> Species {
     Species {
         name: "", shape, pattern, colors, rarity: Rarity::Common, times: 15, zones: 7, weather: Weather::Any,
-        min_mm: 1, max_mm: 2, extra,
+        min_mm: 1, max_mm: 2,
     }
 }
 
@@ -515,18 +493,11 @@ fn grid(cols: i32, all: &[Species], scale: i32, name: &str) {
 }
 
 fn shape_sheets() {
-    let plain: Vec<_> = SHAPES.iter().enumerate().map(|(n, &s)| sample(s, Pattern::Plain, PALETTES[n % 6], None)).collect();
-    grid(8, &plain, 4, "shapes.png");
-    let dark: Vec<_> = SHAPES.iter().map(|&s| sample(s, Pattern::Plain, [0x101010; 3], None)).collect();
-    grid(8, &dark, 3, "silhouettes.png");
-    let on = [Shape::Deep, Shape::Whale, Shape::Letter, Shape::Turtle, Shape::Sock, Shape::Seahorse];
-    let patterns: Vec<_> = PATTERNS.iter().flat_map(|&p| on.iter().enumerate().map(move |(n, &s)| sample(s, p, PALETTES[(n + p as usize) % 6], None))).collect();
+    let plain: Vec<_> = Shape::ALL.iter().enumerate().map(|(n, &s)| sample(s, Pattern::Plain, PALETTES[n % 6])).collect();
+    grid(10, &plain, 3, "shapes.png");
+    let dark: Vec<_> = Shape::ALL.iter().map(|&s| sample(s, Pattern::Plain, [0x101010; 3])).collect();
+    grid(10, &dark, 3, "silhouettes.png");
+    let on = [Shape::Cichlid, Shape::Trout, Shape::Shark, Shape::Disc, Shape::Ray, Shape::Seahorse];
+    let patterns: Vec<_> = Pattern::ALL.iter().flat_map(|&p| on.iter().enumerate().map(move |(n, &s)| sample(s, p, PALETTES[(n + p as usize) % 6]))).collect();
     grid(12, &patterns, 3, "patterns.png");
-    let mut worn = Vec::new();
-    for (n, &s) in SHAPES.iter().enumerate() {
-        for (k, &e) in EXTRAS.iter().enumerate() {
-            worn.push(sample(s, Pattern::Plain, PALETTES[(n + k) % 6], Some(e)));
-        }
-    }
-    grid(18, &worn, 2, "extras.png");
 }

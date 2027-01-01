@@ -10,7 +10,7 @@ use crate::toys::{self, Act, Board, FOUR_H, FOUR_W, Four, Outcome, Placed, State
 use crate::voice::{VOICE_BYTES, Voice};
 
 /// Raise this whenever a message changes. Old clients are asked to reload.
-pub const VERSION: u8 = 7;
+pub const VERSION: u8 = 8;
 pub const MAX_NAME_CHARS: usize = 16;
 pub const MAX_CHAT_CHARS: usize = 160;
 /// Largest frame the server accepts from a browser.
@@ -185,7 +185,7 @@ pub enum ServerMsg {
     /// The server did not accept a move; go back to this position.
     MoveBack(Motion),
     Bobber { id: u32, at: Option<(u16, u16)> },
-    Bite { seed: u32 },
+    Bite { seed: u32, at_least: u8 },
     /// The bite or reel ended without a fish for this player. From now on the
     /// pup fishes `alone`: slowly, but it lands what bites by itself.
     BiteOver { alone: bool },
@@ -647,7 +647,7 @@ impl ServerMsg {
             Self::Moved(list) => Out::tag(4).list(list, |o, (id, m)| o.u32(*id).motion(m)),
             Self::MoveBack(m) => Out::tag(5).motion(m),
             Self::Bobber { id, at } => Out::tag(6).u32(*id).spot(*at),
-            Self::Bite { seed } => Out::tag(7).u32(*seed),
+            Self::Bite { seed, at_least } => Out::tag(7).u32(*seed).u8(*at_least),
             Self::BiteOver { alone } => Out::tag(8).u8(*alone as u8),
             Self::Caught { id, species, size_mm, shiny } => {
                 Out::tag(9).u32(*id).u16(*species).u16(*size_mm).u8(*shiny as u8)
@@ -720,7 +720,7 @@ impl ServerMsg {
             4 => Self::Moved(r.list(|r| Some((r.u32()?, r.motion()?)))?),
             5 => Self::MoveBack(r.motion()?),
             6 => Self::Bobber { id: r.u32()?, at: r.spot()? },
-            7 => Self::Bite { seed: r.u32()? },
+            7 => Self::Bite { seed: r.u32()?, at_least: r.u8()? },
             8 => Self::BiteOver { alone: r.bool()? },
             9 => Self::Caught {
                 id: r.u32()?,
@@ -870,7 +870,7 @@ mod tests {
             ServerMsg::Moved(vec![(1, M), (2, Motion::default())]),
             ServerMsg::MoveBack(M),
             ServerMsg::Bobber { id: 9, at: None },
-            ServerMsg::Bite { seed: 0xDEAD_BEEF },
+            ServerMsg::Bite { seed: 0xDEAD_BEEF, at_least: 3 },
             ServerMsg::BiteOver { alone: true },
             ServerMsg::Caught { id: 9, species: 42, size_mm: 512, shiny: true },
             ServerMsg::Coins(12),

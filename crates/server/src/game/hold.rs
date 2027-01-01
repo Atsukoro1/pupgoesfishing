@@ -1,6 +1,6 @@
 //! Leashes and cages: who holds whom, and pulling along whoever is on a leash.
 
-use super::{Game, LineState};
+use super::Game;
 use pup_shared::hold::{self, GIVE, PAWS};
 use pup_shared::proto::{Dir, Motion, Pose, ServerMsg};
 use pup_shared::together::{CAGE, LEASH};
@@ -147,13 +147,9 @@ impl Game {
             s.motion = Motion { x: to.0 as u16, y: to.1 as u16, dir, pose: Pose::Walk };
             s.moved = true;
             let motion = s.motion;
-            let reeling = s.line.as_ref().is_some_and(|l| matches!(l.state, LineState::Reeling { .. }));
             // The pup has to know why its line comes in.
             self.send(id, &ServerMsg::Pulled(motion));
-            if reeling {
-                self.notice(id, "It got away!");
-            }
-            self.pull_in(id);
+            self.lose_line(id);
             self.walked(id, motion);
         }
     }
@@ -164,6 +160,7 @@ mod tests {
     use super::super::tests::{Client, T0, game, join};
     use super::super::TICK_MS;
     use super::*;
+    use crate::game::LineState;
     use pup_shared::hold::LONG;
     use pup_shared::proto::ClientMsg;
     use pup_shared::together::KISS;

@@ -3,6 +3,7 @@
 //! input in and collects messages and events with `next_out`.
 
 mod build;
+mod lobby;
 mod places;
 
 use crate::art_fish;
@@ -14,6 +15,7 @@ use crate::deeds;
 use crate::scene::place::GRID;
 use crate::scene::{DeedView, HoldView, LineView, Prize, PupView, Scene, ToyView, View};
 use build::Building;
+use lobby::Lobby;
 use places::{Passage, Visit};
 use pup_shared::hold;
 use pup_shared::look::{Look, Slot};
@@ -31,6 +33,9 @@ const SEND_EVERY_MS: f64 = 100.0;
 /// How far behind the last message other pups are drawn.
 const BEHIND_SECS: f32 = 0.2;
 const PRIZE_MS: f64 = 2600.0;
+/// How long the page keeps an epic or legendary fish a secret, see `.reveal` in
+/// style.css.
+const SECRET_MS: f64 = 1000.0;
 const EMOTE_MS: f64 = 3200.0;
 /// Labels are placed in parts of a pixel.
 pub const PARTS: f32 = 256.0;
@@ -209,6 +214,7 @@ pub struct App {
     ahead: (f32, f32),
     /// Where the pup was when the camera last followed it.
     followed: (f32, f32),
+    lobby: Lobby,
     log: HashMap<u16, LogEntry>,
     pub owned: HashSet<(u8, u8)>,
     pub coins: u32,
@@ -288,6 +294,7 @@ impl App {
             camera,
             ahead: (0.0, 0.0),
             followed: camera,
+            lobby: Lobby::default(),
             log: HashMap::new(),
             owned: HashSet::new(),
             coins: 0,
@@ -372,6 +379,14 @@ impl App {
         self.scene.surroundings(at, self.server_ms())
     }
 
+    /// The chapter whose fish like the water around the float most, and the
+    /// bit of its zone. `None` without a line in the water.
+    pub fn waters(&self) -> Option<(u8, u8)> {
+        let (x, y) = self.mine()?.player.bobber?;
+        let (map, x, y) = (&self.scene.place.map, x as i32, y as i32);
+        Some((map.home(x, y), map.tile_at(x, y).zone()?))
+    }
+
     /// The connection was lost; the page will say hello again.
     pub fn disconnected(&mut self) {
         self.offers.clear();
@@ -417,6 +432,7 @@ impl App {
         match msg {
             ServerMsg::Welcome { id, code, server_ms, raining, coins, owned, log } => {
                 self.disconnected();
+                self.leave_lobby();
                 self.who = None;
                 self.me = Some(id);
                 self.clock = (server_ms, now);
@@ -471,10 +487,10 @@ impl App {
                     self.event("line", &format!("\"out\":{}", at.is_some()));
                 }
             }
-            ServerMsg::Bite { seed } => {
+            ServerMsg::Bite { seed, at_least } => {
                 self.bite = Some(seed);
-                self.sound("bite");
-                self.event("bite", "");
+                self.sound(if at_least >= fish::Rarity::Rare as u8 { "rarebite" } else { "bite" });
+                self.event("bite", &format!("\"least\":{}", at_least.min(4)));
             }
             ServerMsg::BiteOver { alone } => {
                 if self.bite.take().is_some() | self.reeling.take().is_some() {
@@ -588,7 +604,8 @@ impl App {
                 let (x, y) = (p.motion.x as f32, p.motion.y as f32 - EYES);
                 // After a short loss of the connection the picture stays.
                 let far = (self.camera.0 - x).hypot(self.camera.1 - y) > 60.0 && !self.building.is_on();
-                if arrived || far {
+                // From the start screen it glides over.
+                if arrived || (far && !self.from_lobby()) {
                     self.look_at(x, y);
                 }
             }
@@ -609,8 +626,10 @@ impl App {
 
     fn on_caught(&mut self, id: u32, species: u16, size_mm: u16, shiny: bool) {
         let now = self.now;
+        let rarity = fish::get(species).map_or(fish::Rarity::Common, |s| s.rarity);
+        let secret = Some(id) == self.me && rarity >= fish::Rarity::Epic;
         if let Some(a) = self.actors.get_mut(&id) {
-            a.prize = Some((species, now));
+            a.prize = Some((species, if secret { now + SECRET_MS } else { now }));
             a.cast_at = now + RECAST_MS;
         }
         let mut fields =
@@ -631,10 +650,15 @@ impl App {
                 e.count,
                 e.best_mm,
                 e.shinies,
-                rules::value(&rules::Catch { species, size_mm, shiny }),
+                rules::reward(&rules::Catch { species, size_mm, shiny }, first),
             );
-            let rare = fish::get(species).is_some_and(|s| s.rarity >= fish::Rarity::Rare);
-            self.sound(if rare || shiny { "rare" } else { "catch" });
+            self.sound(match rarity {
+                fish::Rarity::Legendary => "legendary",
+                fish::Rarity::Epic => "epic",
+                fish::Rarity::Rare => "rare",
+                _ if shiny => "rare",
+                _ => "catch",
+            });
         }
         self.event("caught", &fields);
     }
@@ -1710,6 +1734,9 @@ impl App {
         if self.building.is_on() {
             return self.move_view(dt);
         }
+        if self.watch_lobby(dt) {
+            return;
+        }
         let (pup, ahead) = match self.mine() {
             Some(a) => {
                 // Walking ends the fishing, even if the server has not said so yet.
@@ -1725,8 +1752,9 @@ impl App {
             }
         };
         let from = std::mem::replace(&mut self.followed, pup);
-        self.camera.0 = glide(self.camera.0, from.0, pup.0, dt * CAMERA_PER_SEC);
-        self.camera.1 = glide(self.camera.1, from.1, pup.1, dt * CAMERA_PER_SEC);
+        let speed = dt * self.camera_speed();
+        self.camera.0 = glide(self.camera.0, from.0, pup.0, speed);
+        self.camera.1 = glide(self.camera.1, from.1, pup.1, speed);
         self.ahead.0 = glide(self.ahead.0, ahead.0, ahead.0, dt * LOOK_PER_SEC);
         self.ahead.1 = glide(self.ahead.1, ahead.1, ahead.1, dt * LOOK_PER_SEC);
     }
@@ -1815,6 +1843,7 @@ impl App {
     fn draw(&mut self) {
         let now = self.now;
         let plan = self.plan();
+        self.lobby.paint(now);
         let mut keys = Vec::new();
         let mut breaths = Vec::new();
         let parts: Vec<_> = self.actors.keys().map(|id| self.part_of(*id)).collect();
@@ -1890,7 +1919,7 @@ impl App {
                     biting: biting && Some(*id) == self.me,
                 }),
                 emote: a.emote.filter(|e| now < e.1).map(|e| e.0),
-                prize: a.prize.filter(|p| now - p.1 < PRIZE_MS).and_then(|(species, since)| {
+                prize: a.prize.filter(|p| (0.0..PRIZE_MS).contains(&(now - p.1))).and_then(|(species, since)| {
                     Some(Prize {
                         art: self.fish_art.get(&species)?,
                         age: ((now - since) / 1000.0) as f32,
@@ -1899,12 +1928,13 @@ impl App {
                     })
                 }),
             })
+            .chain(self.lobby.pup(now))
             .collect();
         let view = View {
             corner: (corner.0 as i32, corner.1 as i32),
             clock: now as u64 as u32 & 0x3FFF_FFFF,
-            now_ms: self.server_ms(),
-            minute: self.minute(),
+            now_ms: self.sky_ms(),
+            minute: self.light(),
             rain: self.rain,
             me: self.mine().filter(|_| !self.building.is_on()).map(|a| (a.x as i32, a.y as i32)),
             mark: self
@@ -2458,7 +2488,7 @@ mod tests {
     fn a_bite_leads_to_the_minigame() {
         let mut app = joined();
         app.on_server(&ServerMsg::Bobber { id: 7, at: Some((700, 700)) }.encode(), 10.0);
-        app.on_server(&ServerMsg::Bite { seed: 5 }.encode(), 20.0);
+        app.on_server(&ServerMsg::Bite { seed: 5, at_least: 0 }.encode(), 20.0);
         drain(&mut app);
         app.act();
         app.frame(520.0);

@@ -141,6 +141,12 @@ export function icon(name, size = "") {
   return node;
 }
 
+/** The two arrows over the ends of a row that does not fit. They move it on. */
+export const goes = (row) => [["left", "Further left", -1], ["right", "Further right", 1]].map(([name, label, way]) => el("button.goes", {
+  type: "button", tabIndex: -1, "aria-label": label,
+  onclick: () => row.scrollBy({ left: way * row.clientWidth * 0.75, behavior: "smooth" }),
+}, icon(name)));
+
 /** The same drawings as in `bubble` in crates/client/src/scene.rs. */
 export const EMOTES = [
   ["Love", "......./.rr.rr./rrrrrrr/rrrrrrr/.rrrrr./..rrr../...r..."],
@@ -196,7 +202,8 @@ export function offer(message, label, onclick, seconds = 8) {
 export function raise(node, seconds = 2.5 + node.textContent.length / 18) {
   toasts.append(node);
   while (toasts.children.length > 3) toasts.firstChild.remove();
-  liftToasts();
+  // Shown again, the messages already there would start their movements anew.
+  if (!toasts.matches(":popover-open")) toasts.showPopover();
   if (seconds) setTimeout(() => lower(node), seconds * 1000);
   return node;
 }
@@ -272,6 +279,9 @@ export function stars(rarity) {
   return el("span.stars", { role: "img", "aria-label": RARITY[rarity] },
     RARITY.map((_, n) => el("i.icon", { style: `background-image:url(${n <= rarity ? on : off})` })));
 }
+
+/** The name of a rarity in its colour. */
+export const rarityName = (rarity) => el(`b.rarity.r${rarity}`, {}, RARITY[rarity]);
 
 export const number = (n) => n.toLocaleString("en-US");
 

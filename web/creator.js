@@ -2,7 +2,7 @@
 // "draft"); this window changes it piece by piece and shows the result.
 
 import { catalog, picture, pup, put, take, view as memory } from "./wasm.js";
-import { $, copy, el, fill, icon, lower, number, printed, raise, saved, toast } from "./dom.js";
+import { $, copy, el, fill, goes, icon, lower, number, printed, raise, saved, toast } from "./dom.js";
 import { box as picker, css, match, pickColor } from "./picker.js";
 import { online, pump } from "./net.js";
 
@@ -434,8 +434,8 @@ function paint(canvas, length, [x, y]) {
   canvas.getContext("2d").putImageData(new ImageData(memory(pup.buffer(length), length), w, h), -x, -y);
 }
 
-/** The pup on the dock, with the big moon behind it. Without the sky and the
- * water when `bare`, for in front of the real lake. */
+/** The pup on the dock, with the big moon behind it. Only the pup and its shadow
+ * when `bare`, for in front of the real lake. */
 export function stage(canvas, bare = false) {
   const c = canvas.getContext("2d");
   const back = document.createElement("canvas");
@@ -448,25 +448,17 @@ export function stage(canvas, bare = false) {
       if (y % flat === 0) box(fill, cx - half, cy + y / flat, half * 2, 1);
     }
   };
-  const up = bare ? 0 : h - 64;
-  const shore = 28 + up;
   // A wide stage only shows more of the water at both sides.
-  const mid = w / 2;
-  if (!bare) ["#9FB0E6", "#B4BCEC", "#CFCBF1", "#EAD9F0", "#FBE3E6"].forEach((sky, n) => box(sky, 0, n * (6 + up / 4), w, 6 + up / 4));
-  if (!bare) for (const [x, y, l] of [[mid - 26, 31, 12], [mid - 22, 29, 5], [mid + 2, 35, 13], [mid + 6, 33, 6]]) box("#FFF3EE", x, y, l, 2);
-  // In front of the real lake the moon has come down to be a raft.
-  const [my, mr] = bare ? [30, 27] : [20 + up, 17];
-  if (bare) {
-    for (let n = 0; n < 13; n++) {
-      const half = 30 + 14 * Math.sin((n / 12) * Math.PI) - (n % 3) * 3;
-      box(n % 2 ? "#D9C2EC" : "#8C80D6", Math.round(w / 2 - half + (n % 4)), 39 + n * 2, Math.round(half * 2 - 5), 1);
-    }
-    disc("#3A2342", w / 2, my, mr + 1);
-  }
-  disc("#F6DDF3", w / 2, my, mr);
-  disc("#FFF6E2", w / 2, my, mr - 2);
-  for (const [x, y, r] of [[-7, -5, 4], [6, -8, 2], [9, 2, 3], [-10, 5, 2]]) disc("#EBCFEE", w / 2 + Math.round((x * mr) / 17), my + Math.round((y * mr) / 17), Math.round((r * mr) / 17));
   if (!bare) {
+    const mid = w / 2;
+    const up = h - 64;
+    const shore = 28 + up;
+    ["#9FB0E6", "#B4BCEC", "#CFCBF1", "#EAD9F0", "#FBE3E6"].forEach((sky, n) => box(sky, 0, n * (6 + up / 4), w, 6 + up / 4));
+    for (const [x, y, l] of [[mid - 26, 31, 12], [mid - 22, 29, 5], [mid + 2, 35, 13], [mid + 6, 33, 6]]) box("#FFF3EE", x, y, l, 2);
+    const [my, mr] = [20 + up, 17];
+    disc("#F6DDF3", w / 2, my, mr);
+    disc("#FFF6E2", w / 2, my, mr - 2);
+    for (const [x, y, r] of [[-7, -5, 4], [6, -8, 2], [9, 2, 3], [-10, 5, 2]]) disc("#EBCFEE", w / 2 + Math.round((x * mr) / 17), my + Math.round((y * mr) / 17), Math.round((r * mr) / 17));
     // Islands adrift, a warm one and a cold one.
     for (const [x, y, half, top, rock, tree] of [[mid - 22, 8 + up, 6, "#E48284", "#643A62", "#F8B09A"], [mid + 22, 9 + up, 5, "#86ADD8", "#343B63", "#B7D8EE"]]) {
       for (let n = 0; n < half; n++) box(rock, x - half + n, y + n, (half - n) * 2, 1);
@@ -481,8 +473,6 @@ export function stage(canvas, bare = false) {
       if (y % 3 !== 2) box("#D9C2EC", Math.round(w / 2 - half), shore + 1 + y, Math.round(half * 2), 1);
     }
     for (let n = 0; n < 24; n++) box(n % 3 ? "#B9A8EA" : "#F3B7D2", (n * 37) % w, shore + 3 + ((n * 23) % 28), 3 + (n % 4), 1);
-  }
-  if (!bare) {
     const dock = h - 22;
     box("#4A2A4E", mid - 31, dock, 62, h);
     for (let y = dock + 1; y < h; y += 5) {
@@ -512,7 +502,8 @@ export function stage(canvas, bare = false) {
     c.clearRect(0, 0, w, h);
     c.drawImage(back, 0, 0);
     c.fillStyle = "rgb(46 42 63 / 30%)";
-    c.fillRect(w / 2 - 9, foot, 18, 3);
+    if (bare) c.fillRect(w / 2 - 10, foot, 20, 2);
+    else c.fillRect(w / 2 - 9, foot, 18, 3);
     c.fillRect(w / 2 - 7, foot - 1, 14, 5);
     if (me.holds) drawRod(look);
     c.drawImage(art, w / 2 - 18, foot - 40);
@@ -730,7 +721,7 @@ function subnav(group, names, due) {
     reveal(line.nav, line.buttons[place[group]]);
     showRest();
   });
-  return [line.nav, icon("left", "goes"), icon("right", "goes")];
+  return [line.nav, ...goes(line.nav)];
 }
 
 /** Marks the sides on which the line of names goes on. */

@@ -3,8 +3,13 @@
 A pixel art fishing game for the browser. Everybody shares one floating lake,
 and pups keep fishing on their own while their people work.
 
-- A thousand kinds of fish in ten chapters. Each chapter is at home in one part
+- A thousand kinds of real fish in ten chapters, from the common minnow to the
+  great white shark. The rarer one is, the more it pays, and the first of a kind
+  pays three times as much. Each chapter is at home in one part
   of the lake, and many fish only bite at some hours or in the rain.
+- A round sign over the big button shows how many missing fish bite where the line
+  is, and the shadow of the rarest of them. Something rare shows itself when it bites,
+  and a good reel can still make a fish rarer than it seemed.
 - Click a pup to offer a high five, a kiss, a hug, a boop, a head pat or a
   dance. It happens when the other one agrees, also while both are fishing.
 - A pup can put another one on a leash or in a birdcage, if that one says yes.
@@ -56,14 +61,18 @@ the container.
 - `crates/client`: the game itself, compiled to WebAssembly. All art is drawn by
   this code: `art_props.rs`, `ground.rs`, `scene.rs`, and the pups and fish.
   `backdrop.rs` keeps ground, water and mist between frames, and `mood.rs` lays
-  the atmosphere of a place over the picture. `art_fish.rs`, `fish_shapes.rs`
-  and `fish_extras.rs` build every fish from its row in the table, and `deeds.rs`
+  the atmosphere of a place over the picture. `fish_shapes.rs` has the
+  model of every family of fish, `art_fish.rs` paints it after its row in the
+  table, and `deeds.rs`
   moves two pups who do something together. `app/build.rs` is the building mode,
   `ground/isle.rs` and `art_walls.rs` paint what isles are made of, and
   `art_decor.rs` draws furniture, garden things and wonders
 - `web`: the page and its windows
   - `skin.js` paints every frame, button and slot of the interface and hands them
     to `style.css` as images; `feel.js` adds sounds, tooltips and pointers
+  - `start.js` lays out the title and the dock where a new pup is made, on top of
+    the real lake (`app/lobby.rs`), and `letters.js` paints the title, the lily
+    pads and the sign
   - `creator.js`, `book.js`, `toys.js`, `options.js` are one window each, and
     `pieces.js` draws the chess pieces and discs
   - `isles.js` is the window of the isles, and `build.js` the workbench
@@ -80,8 +89,10 @@ the container.
   `previews/`. Add `-- fish`, `shapes`, `pups`, `props`, `scenes`, `map`,
   `toys`, `deeds` or `holds` for one part. The examples `isle`, `home` and `garden`
   do the same for what is built on isles.
-- A new fish needs one row in `crates/shared/src/fish/` and no drawing. The tests
-  there check names, looks, and that something bites everywhere at any time.
+- A fish is one row in `crates/shared/src/fish/` and needs no drawing if its
+  family has a model. It has to be a real one. Saved pups keep the numbers of the
+  rows, so they stay in their place. The tests there check names, looks, and that
+  something bites everywhere at any time.
 - A new prop needs a line in `Prop` and in `PLACES` (`crates/shared/src/map.rs`)
   and a drawing in `art_props.rs`.
 - Something new for the isles needs a line at the end of `ITEMS`

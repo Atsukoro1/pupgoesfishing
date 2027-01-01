@@ -2,7 +2,7 @@
 // can be put on an isle, its tools and its keys.
 
 import { catalog, fishPicture, picture, pup } from "./wasm.js";
-import { $, el, icon, number, saved, setIcon, toast } from "./dom.js";
+import { $, el, goes, icon, number, saved, setIcon, toast } from "./dom.js";
 import { online, pump } from "./net.js";
 import { isle, sky } from "./isleart.js";
 import * as book from "./book.js";
@@ -106,7 +106,7 @@ function walk(e, buttons, then) {
  *  which side it goes on. */
 function rail(kind, label) {
   const row = el(`${kind}.along`, { role: "group", "aria-label": label });
-  const box = el("div.rail", {}, row, icon("left", "goes"), icon("right", "goes"));
+  const box = el("div.rail", {}, row, goes(row));
   const showRest = () => {
     box.classList.toggle("before", row.scrollLeft > 4);
     box.classList.toggle("after", row.scrollLeft < row.scrollWidth - row.clientWidth - 4);

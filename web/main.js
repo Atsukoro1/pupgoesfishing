@@ -4,7 +4,7 @@
 import "./feel.js";
 import { catalog, face, fishPicture, pup, put, take, view } from "./wasm.js";
 import {
-  $, EMOTES, RARITY, ask, copy, cursor, el, fill, icon, length, liftToasts, lower, number, offer, printed, raise, saved, setIcon, stars, toast,
+  $, EMOTES, RARITY, ask, copy, cursor, el, fill, icon, length, liftToasts, lower, number, offer, printed, raise, saved, setIcon, toast,
 } from "./dom.js";
 import * as net from "./net.js";
 import * as creator from "./creator.js";
@@ -15,6 +15,7 @@ import * as isles from "./isles.js";
 import * as build from "./build.js";
 import * as together from "./together.js";
 import * as toys from "./toys.js";
+import * as shore from "./start.js";
 import { plan } from "./voice.js";
 
 const world = $("#world");
@@ -26,6 +27,8 @@ const state = {
   me: 0, who: 0, coins: 0, raining: false, playing: false,
   /** `alone`: the pup fishes by itself, because nobody answered its bites. */
   line: false, bite: false, reel: false, alone: false,
+  /** How rare the fish on the hook is at least, from 0 to 4. */
+  least: 0,
   /** id: { who, name, voice, tag, label, bubble, saying } */
   pups: new Map(),
   /** The `who` of pups that are not to be heard; `id` changes every visit. */
@@ -70,6 +73,7 @@ function fit() {
   for (const p of state.pups.values()) p.wide = null;
   pup.resize(size.w, size.h);
   tags.style.setProperty("--tall", `${36 * size.scale}px`);
+  shore.fit({ ...size, w: innerWidth / size.scale, h: innerHeight / size.scale });
 }
 
 /** Moves a node to a place counted in pixels of the art, but always onto whole
@@ -130,6 +134,7 @@ function drawFrame(now) {
     moveTo(it, places[n * 2], places[n * 2 + 1]);
   }
   moveTo(ground, -x, -y);
+  if (document.body.classList.contains("starting")) shore.drift();
   net.pump();
 }
 
@@ -442,12 +447,36 @@ function hush(p) {
   p.bubble.hidden = true;
 }
 
-/** A fish in a burst of light, over a sign with its name. */
-function showCatch(species, { shiny, badge, title }, ...line) {
+/** The moon comes up behind the fish, right over the pup that caught it, and
+ *  what there is to say stands below. A rare one gets a larger moon, and an
+ *  epic or legendary one is only a shadow at first. */
+function showCatch(species, { shiny, title, lights }, ...lines) {
   const { rarity } = catalog.fish[species];
-  raise(el(`div.catch.r${rarity}${shiny ? ".shiny" : ""}`, {},
-    fishPicture(species), badge && el("em", {}, badge), el("h2.sign", {}, title), el("p", {}, line)));
+  const [full, grand] = [rarity >= 2 || shiny, rarity >= 3];
+  // At the edge of the map the pup does not stand in the middle.
+  const zoom = Number(document.documentElement.style.getPropertyValue("--zoom")) || 1;
+  const mid = innerWidth / 2;
+  const room = Math.max(0, mid - 360 * zoom);
+  // The small one leaves the buttons of the menu free.
+  const free = full ? room : Math.max(0, $(".hang.right").getBoundingClientRect().left - 100 * zoom - mid);
+  const aside = Math.max(-room, Math.min(room, free, (state.pups.get(state.me)?.x ?? mid) - mid)) / zoom;
+  for (const old of document.querySelectorAll(".catch")) lower(old);
+  const seconds = [5, 5, 6, 7.5, 9][rarity];
+  const stars = Array.from({ length: [0, 0, 10, 18, 28][rarity] || (shiny ? 18 : 0) }, (_, n) => {
+    const [turn, far] = [n * 2.4, 175 + (n * 47) % 90];
+    return el("i.spark", { style: `--x:${Math.round(Math.cos(turn) * far / 2) * 2}px;--y:${Math.round(Math.sin(turn) * far / 2) * 2}px;--late:${((n * 7) % 20) / 10}s` });
+  });
+  const card = raise(el(`div.catch.r${rarity}${full ? ".full" : ""}${grand ? ".reveal" : ""}`, { style: `--stay:${seconds - 0.4}s;--aside:${Math.round(aside / 2) * 2}px` },
+    el("div.moon", {}, stars, fishPicture(species)),
+    el("div.words", {}, el("h2", {}, title), lines.filter(Boolean).map((line) => el("p", {}, line)), lights)), seconds);
+  // A window that opens in front of it does not make it a secret again.
+  setTimeout(() => card.classList.add("shown"), 2600);
 }
+
+/** The fish beside this one in the book, each a lantern that burns once it was
+ *  caught. The new one is lit while you look. */
+const lanterns = (species) => el("div.lanterns", { "aria-hidden": "true" }, book.around(species, 3).map(({ id, have }) =>
+  el(`i${have ? `.l${catalog.fish[id].rarity}` : ""}${id === species ? ".new" : ""}`)));
 
 /** Whether anybody is there to see it. */
 const AWAY_MS = 3 * 60_000;
@@ -457,18 +486,16 @@ function caughtCard(e) {
   const fish = catalog.fish[e.species];
   const name = `${e.shiny ? "Shiny " : ""}${fish.name}`;
   // The usual fish, and any fish while a window is open, make no fuss.
-  if (document.querySelector("dialog:modal") || !(e.first || e.record || e.shiny || fish.rarity >= 2)) {
-    raise(el("div.toast.small", {}, fishPicture(e.species), el("span", {}, name), e.first && el("em", {}, "New!"),
+  if (fish.rarity < 3 && (document.querySelector("dialog:modal") || !(e.first || e.record || e.shiny || fish.rarity >= 2))) {
+    raise(el(`div.toast.small.r${fish.rarity}`, {}, el("span.disc", {}, fishPicture(e.species)), el("span.gem", {}, name), e.first && el("em", {}, "New!"),
       el("span.row", {}, icon("coin"), `+${e.coins}`)), 3);
     return;
   }
-  const { title, have, line } = book.chapterOf(e.species);
-  showCatch(e.species, {
-    shiny: e.shiny,
-    badge: e.first ? `New! ${have} of 100` : e.record ? "Biggest yet!" : "",
-    title: name,
-  }, stars(fish.rarity), length(e.size), el("span.row", {}, icon("coin"), `+${e.coins}`));
-  if (e.first && line) toast(`${title}: ${have} of 100. "${line}"`);
+  const { line } = book.chapterOf(e.species);
+  showCatch(e.species, { shiny: e.shiny, title: name, lights: e.first && lanterns(e.species) },
+    [el("span.gem", {}, RARITY[fish.rarity]), e.record ? `${length(e.size)}, your biggest!` : length(e.size), el("span.row", {}, icon("coin"), `+${e.coins}`)],
+    // Every quarter of a chapter has a verse of its own.
+    e.first && line && [el("span.soft", {}, `"${line}"`)]);
 }
 
 function onCaught(e) {
@@ -477,9 +504,12 @@ function onCaught(e) {
   const mine = e.id === state.me;
   if (mine) {
     Object.assign(state, { bite: false, reel: false, alone: e.alone ?? state.alone });
+    const novice = !book.caught();
     book.record(e.entry, e.first);
-    remindOfCode();
+    // Not in front of the fish.
+    setTimeout(remindOfCode, 9500);
     showActions();
+    if (novice) addChat("", "Your first fish! A new kind always pays triple, and rare ones pay the most.", "news");
     if (nobodyThere()) {
       state.away ??= { fish: 0, coins: 0, fresh: [], best: e };
       const away = state.away;
@@ -493,9 +523,9 @@ function onCaught(e) {
   } else if (isMuted(e.id)) {
     return;
   }
-  if (e.shiny || fish.rarity >= 3) {
-    const who = mine ? "You" : state.pups.get(e.id)?.name ?? "Somebody";
-    addChat(who, `caught ${e.shiny ? "a shiny one: " : ""}"${fish.name}" (${RARITY[fish.rarity]}, ${length(e.size)})`, "news");
+  // The moon has told the player already.
+  if (!mine && (e.shiny || fish.rarity >= 3)) {
+    addChat(state.pups.get(e.id)?.name ?? "Somebody", `caught ${e.shiny ? "a shiny one: " : ""}"${fish.name}" (${RARITY[fish.rarity]}, ${length(e.size)})`, "news");
   }
 }
 
@@ -616,7 +646,7 @@ function onWelcome(e) {
     net.playAs(e.code);
     pup.edit_save();
     net.pump();
-    addChat("", `Welcome to the lake! ${touch.matches ? "Tap" : "Click"} the water to cast. Then fish along, or just let your pup do it while you work.`, "news");
+    addChat("", "Welcome to the lake! Fish along, or just let your pup do it while you work.", "news");
   }
   isles.followLink();
   world.focus();
@@ -697,7 +727,7 @@ const handlers = {
     for (const d of document.querySelectorAll("dialog[open]")) d.close();
     start.add("starting");
     tellOffline("");
-    showStart();
+    showStart(true);
     $("#starterror").textContent = e.text;
   },
   left(e) {
@@ -714,12 +744,12 @@ const handlers = {
     Object.assign(state, { line: e.out, bite: false, reel: false, alone: false });
     showActions();
   },
-  bite() {
-    state.bite = true;
+  bite({ least }) {
+    Object.assign(state, { bite: true, least });
     if (!state.alone) navigator.vibrate?.([30, 60, 30]);
     showActions();
     if (!state.alone && document.querySelector("dialog:modal")) {
-      called = offer("Something bites!", "Reel it in", reelNow);
+      called = offer(BITES[least], "Reel it in", reelNow);
     }
   },
   biteover(e) {
@@ -727,6 +757,8 @@ const handlers = {
     showActions();
   },
   reel() {
+    // The next fish needs the room.
+    for (const card of document.querySelectorAll(".catch")) lower(card);
     Object.assign(state, { bite: false, reel: true, alone: false });
     showActions();
   },
@@ -788,6 +820,7 @@ const handlers = {
   toyopen: (e) => toys.show(e.owner),
   weather(e) {
     state.raining = e.raining;
+    showGoal();
   },
 };
 
@@ -798,9 +831,9 @@ net.listen(
       net.stop();
       // The large button goes on with the typed code, not with a new pup.
       retry = net.tried();
-      if (retry) $("#play").textContent = "Try again";
+      shore.say($(shore.atDock() ? "#play" : "#begin"), "Try again");
       $("#starterror").textContent = "The lake cannot be reached right now. Please try again.";
-      $("#play").disabled = false;
+      $("#play").disabled = $("#begin").disabled = false;
       return;
     }
     build.lost();
@@ -813,6 +846,31 @@ net.listen(
 );
 
 // --- buttons ---------------------------------------------------------------
+
+/** What the sign over the bar says, by how rare the fish is at least. */
+const BITES = ["Something bites!", "Something bites!", "Something rare bites!", "Something epic bites!", "A legendary fish bites!"];
+
+/** What can be caught here and now that is not in the book yet. */
+function showGoal() {
+  const goal = $("#goal");
+  const now = state.line && !state.bite && !state.reel && book.goal();
+  const best = now && now.missing.at(-1);
+  goal.hidden = !now || best === undefined;
+  if (goal.hidden) return;
+  const { chapter, title, missing } = now;
+  // Painted only when it says something else.
+  const key = `${chapter} ${missing.length} ${best}`;
+  if (goal.dataset.shown === key) return;
+  const tip = `${title}: ${missing.length} new fish bite${missing.length === 1 ? "s" : ""} here now`;
+  Object.assign(goal.dataset, { shown: key, tip });
+  goal.setAttribute("aria-label", tip);
+  goal.onclick = () => book.openAt(chapter, best);
+  const shadow = fishPicture(best);
+  shadow.classList.add("shadow");
+  goal.replaceChildren(shadow, el("b", {}, missing.length));
+}
+// The day goes on, and other fish wake up.
+setInterval(showGoal, 20_000);
 
 /** The message in front of an open window that something bites. */
 let called = null;
@@ -830,15 +888,24 @@ function showActions() {
   const name = state.reel ? "Now!" : state.bite ? "Reel in" : wait ? "Fish along" : "Cast";
   act.setAttribute("aria-label", name);
   act.removeAttribute("title");
+  $("#act b").textContent = state.reel ? "Now!" : state.bite ? "Reel in" : !wait ? "Cast" : state.alone ? "Join in" : "Waiting";
   // While it matters what to do, the sign over the bar says it.
-  act.dataset.tip = now ? "" : wait && !state.alone ? "Your line is out" : `${name} (Space)`;
+  act.dataset.tip = now ? "" : wait && !state.alone ? "Your line is out" : state.alone && wait ? "Your pup fishes by itself. Join in (Space)" : `${name} (Space)`;
   act.classList.toggle("hot", now);
   act.classList.toggle("waits", wait && !state.alone);
   $("#pull").classList.toggle("away", !wait);
   $("#pull").disabled = !wait;
-  $("#hint").textContent = !wait ? "" : state.alone ? "Your pup fishes by itself, about one fish a minute." : "Waiting for a bite...";
+  // Until the first fish it says more, and louder.
+  const novice = state.playing && !now && !book.caught();
+  $("#hint").classList.toggle("guide", novice);
+  $("#hint").textContent = !novice ? "" : wait ? "Good! Now wait until something bites..."
+    : touch.matches ? "Tap the water to throw your line in!" : "Click the water or press Space to throw your line in!";
   const press = touch.matches ? "Tap" : "Space or click";
-  $("#call").textContent = state.reel ? `${press} on the green part, three times!` : state.bite ? `Something bites! ${press}!` : "";
+  const learns = !book.caught();
+  $("#call").textContent = state.reel ? learns ? `${press} on the green part, three times!` : "" : state.bite ? `${BITES[state.least]}${learns ? ` ${press}!` : ""}` : "";
+  document.body.classList.toggle("wanted", now && state.least >= 2);
+  document.body.style.setProperty("--gem", `var(--rarity${state.least})`);
+  showGoal();
 }
 
 /** The call to reel stands right above the bar. */
@@ -1066,7 +1133,7 @@ function askNew() {
           putBack([null, null, null]);
           $("#code").close();
           creator.undress();
-          showStart();
+          showStart(true);
         },
       }, "Start a new pup")));
   $("#code").showModal();
@@ -1108,35 +1175,48 @@ const stage = creator.stage($("#startstage canvas"), true);
 /** The typed code that could not be tried because the lake was away. */
 let retry = "";
 
-function showStart() {
+/** The title, or the dock at once for somebody who has seen it and `makes` a
+ *  new pup. Whoever has a pup goes to the lake right from the title. */
+function showStart(makes = false) {
   retry = "";
-  const name = saved.get("name");
   const known = Boolean(saved.get("code"));
   $("#called").hidden = !isles.cameByLink();
-  $("#called span").textContent = known ? "Somebody invites you to their isle!" : "Somebody invites you to their isle! Make your pup, and off you go.";
-  $("#nameline").hidden = known;
-  $("#startlook").hidden = known;
+  $("#called span").textContent = "Somebody invites you to their isle!";
   $("#newpup").hidden = !known;
-  const going = isles.cameByLink() ? "Go there" : "Go fishing";
-  $("#play").textContent = known && name ? `${going} as ${name}` : going;
   for (const button of $("#start").querySelectorAll("button")) button.disabled = false;
-  // Enter starts the game. A phone would only show its keyboard.
-  if (!touch.matches) $(known ? "#play" : "#name").focus({ preventScroll: true });
   const look = saved.get("look");
   if (!look || !creator.load(look)) pup.edit_dice();
+  shore.say($("#begin"), "Start");
+  shore.say($("#play"), isles.cameByLink() ? "Go there" : "Go fishing");
+  stepTo(makes && !known);
   stage.run(() => start.contains("starting"));
 }
 
+/** Enter goes on. A phone would only show its keyboard. */
+function stepTo(dock) {
+  shore.go(dock);
+  if (!touch.matches) $(dock ? "#name" : "#begin").focus({ preventScroll: true });
+}
+
+function enter() {
+  $("#play").disabled = $("#begin").disabled = true;
+  $("#starterror").textContent = "";
+  net.connect($("#name").value, retry);
+}
+
+$("#begin").onclick = () => {
+  sound.unlock();
+  if (saved.get("code") || retry) enter();
+  else stepTo(true);
+};
 $("#startdice").onclick = () => pup.edit_dice();
 $("#startmake").onclick = () => creator.open({ playing: false, name: $("#name").value, onName: (n) => { $("#name").value = n; } });
 $("#usecode").onclick = askCode;
 $("#newpup").onclick = askNew;
 $("#join").onsubmit = (e) => {
   e.preventDefault();
-  $("#play").disabled = true;
-  $("#starterror").textContent = "";
   sound.unlock();
-  net.connect($("#name").value, retry);
+  enter();
 };
 
 // --- keys and mouse ----------------------------------------------------------
@@ -1277,8 +1357,17 @@ addEventListener("pointerdown", (e) => {
   if (e.clientX < left || e.clientX > right || e.clientY < top || e.clientY > bottom) {
     eatClick(e);
     shut(e.target);
+    // The menu is still to be seen behind it, and leads right to another one.
+    const next = [...document.querySelectorAll(".charm[data-open]")].find((button) => {
+      const at = button.getBoundingClientRect();
+      return e.clientX >= at.left && e.clientX < at.right && e.clientY >= at.top && e.clientY < at.bottom;
+    })?.dataset.open;
+    if (next && next !== e.target.id && !e.target.open) windows[next]();
   }
 });
+
+// Nor does the row of emotes stay open behind what one does next.
+addEventListener("pointerdown", (e) => { if (!e.target.closest?.("#chat")) showEmotes(false); }, { capture: true });
 
 const spot = (e) => [e.clientX / size.scale, e.clientY / size.scale];
 /** The finger or button that is held on the ground: { id, at, walks }. */

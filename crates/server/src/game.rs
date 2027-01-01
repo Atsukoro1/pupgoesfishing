@@ -79,8 +79,19 @@ enum LineState {
     /// are landed by the pup alone; after a fresh cast an ignored bite is
     /// lost, or recasting all the time would beat waiting.
     Waiting { until: u64, idle: bool },
-    Bite { seed: u32, until: u64, idle: bool },
-    Reeling { reel: Reel, swing_from: u64 },
+    /// `luck` decides how rare the fish is, see `rules::at_least`.
+    Bite { seed: u32, luck: u32, until: u64, idle: bool },
+    Reeling { reel: Reel, luck: u32, swing_from: u64 },
+}
+
+/// What a pup hears about a fish that is gone.
+fn got_away(luck: u32) -> &'static str {
+    match rules::at_least(luck) {
+        4 => "A legendary fish got away!",
+        3 => "An epic fish got away!",
+        2 => "A rare fish got away!",
+        _ => "It got away!",
+    }
 }
 
 /// The number of the place where everybody meets. Isles have the account of
@@ -480,8 +491,9 @@ impl Game {
     /// The pup goes, or the water does, whatever hangs on the line.
     fn lose_line(&mut self, id: u32) {
         let line = self.players.get(&id).and_then(|s| s.line.as_ref());
-        if line.is_some_and(|l| matches!(l.state, LineState::Reeling { .. })) {
-            self.notice(id, "It got away!");
+        if let Some(Line { state: LineState::Reeling { luck, .. }, .. }) = line {
+            let lost = got_away(*luck);
+            self.notice(id, lost);
         }
         self.pull_in(id);
     }
@@ -490,8 +502,8 @@ impl Game {
         let Some(s) = self.players.get_mut(&id) else { return };
         match &mut s.line {
             Some(Line { state, .. }) if matches!(state, LineState::Bite { .. }) => {
-                let LineState::Bite { seed, .. } = *state else { return };
-                *state = LineState::Reeling { reel: Reel::new(seed), swing_from: now };
+                let LineState::Bite { seed, luck, .. } = *state else { return };
+                *state = LineState::Reeling { reel: Reel::new(seed), luck, swing_from: now };
             }
             // The player is back and wants to fish along.
             Some(Line { state: state @ LineState::Waiting { idle: true, .. }, missed, .. }) => {
@@ -506,18 +518,19 @@ impl Game {
 
     fn on_tap(&mut self, id: u32, t_ms: u16, now: u64) {
         let Some(s) = self.players.get_mut(&id) else { return };
-        let Some(Line { state: LineState::Reeling { reel, swing_from }, .. }) = &mut s.line else {
+        let Some(Line { state: LineState::Reeling { reel, luck, swing_from }, .. }) = &mut s.line else {
             return;
         };
         // The browser says when it tapped, but only within what the server saw.
         let honest = (now - *swing_from).abs_diff(t_ms as u64) <= TAP_TOLERANCE_MS;
         *swing_from = now;
         let step = if honest { reel.tap(t_ms as u32) } else { Step::Lost };
+        let lost = got_away(*luck);
         match step {
             Step::Hit | Step::Miss => {}
             Step::Landed(quality) => self.end_bite(id, Some(quality), true, now),
             Step::Lost => {
-                self.notice(id, "It got away!");
+                self.notice(id, lost);
                 self.end_bite(id, None, true, now);
             }
         }
@@ -528,6 +541,10 @@ impl Game {
     fn end_bite(&mut self, id: u32, quality: Option<u32>, answered: bool, now: u64) {
         let Some(s) = self.players.get_mut(&id) else { return };
         let Some(line) = &mut s.line else { return };
+        let luck = match line.state {
+            LineState::Bite { luck, .. } | LineState::Reeling { luck, .. } => luck,
+            LineState::Waiting { .. } => 0,
+        };
         line.missed = if answered { 0 } else { line.missed + 1 };
         let idle = line.missed >= AWAY_AFTER;
         let wait = secs(&mut self.rng, if idle { IDLE_BITE_SECS } else { ACTIVE_BITE_SECS });
@@ -540,7 +557,7 @@ impl Game {
             home: self.places.map(s.place).home(line.at.0 as i32, line.at.1 as i32),
         };
         let known = |id: u16| s.log.contains_key(&id);
-        let catch = quality.and_then(|q| rules::roll(&conditions, q, known, &mut self.rng));
+        let catch = quality.and_then(|q| rules::roll(&conditions, q, luck, known, &mut self.rng));
         let Some(catch) = catch else {
             return self.send(id, &ServerMsg::BiteOver { alone: idle });
         };
@@ -551,10 +568,11 @@ impl Game {
             best_mm: 0,
             shinies: 0,
         });
+        let first = entry.count == 0;
         entry.count += 1;
         entry.best_mm = entry.best_mm.max(catch.size_mm);
         entry.shinies = entry.shinies.saturating_add(catch.shiny as u16);
-        s.coins = s.coins.saturating_add(rules::value(&catch));
+        s.coins = s.coins.saturating_add(rules::reward(&catch, first));
         let coins = s.coins;
         saved("a catch", self.db.save_catch(s.account, entry, coins));
         self.tell_around(id, &ServerMsg::Caught {
@@ -681,9 +699,10 @@ impl Game {
             match &line.state {
                 LineState::Waiting { until, idle } if now >= *until => {
                     let seed = self.rng.next_u64() as u32;
+                    let luck = self.rng.next_u64() as u32;
                     let until = now + BITE_WINDOW_MS;
-                    line.state = LineState::Bite { seed, until, idle: *idle };
-                    bites.push((*id, seed));
+                    line.state = LineState::Bite { seed, luck, until, idle: *idle };
+                    bites.push((*id, seed, rules::at_least(luck)));
                 }
                 LineState::Bite { until, idle, .. } if now >= *until => {
                     over.push((*id, idle.then_some(0)));
@@ -694,8 +713,8 @@ impl Game {
                 _ => {}
             }
         }
-        for (id, seed) in bites {
-            self.send(id, &ServerMsg::Bite { seed });
+        for (id, seed, at_least) in bites {
+            self.send(id, &ServerMsg::Bite { seed, at_least });
         }
         for (id, quality) in over {
             self.end_bite(id, quality, false, now);
@@ -822,7 +841,7 @@ mod tests {
             now += TICK_MS;
             g.tick(now);
             for m in c.read() {
-                if let ServerMsg::Bite { seed } = m {
+                if let ServerMsg::Bite { seed, .. } = m {
                     return (now, seed);
                 }
             }

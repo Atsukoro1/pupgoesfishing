@@ -33,7 +33,7 @@
 .rail { position: relative; min-width: 0; }
 .along { display: flex; align-items: center; gap: 6px; height: 100%; padding: 4px; overflow: auto hidden; scrollbar-width: none; touch-action: pan-x; overscroll-behavior: contain; }
 .along::-webkit-scrollbar { display: none; }
-.rail .goes { position: absolute; top: 50%; width: 20px; height: 36px; margin-top: -18px; background-size: 24px; background-color: var(--cream); pointer-events: none; }
+.rail .goes, .rail .goes:active:not(:disabled) { position: absolute; z-index: 2; top: 50%; width: 32px; min-height: 52px; margin-top: -26px; padding: 0 0 6px; }
 .rail .goes:nth-of-type(1) { left: -4px; } .rail .goes:nth-of-type(2) { right: -4px; }
 .rail:not(.before) .goes:nth-of-type(1), .rail:not(.after) .goes:nth-of-type(2) { display: none; }
 
@@ -70,9 +70,9 @@ body:has(.hold, .ask) .how { visibility: hidden; }
 .chooser.aquarium { left: calc(50% - 280px); }
 .climates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .climates .slot canvas { width: 100%; max-width: 128px; height: auto; }
-.fishes { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; max-height: min(260px, calc(100dvh / var(--zoom) - var(--bench) - 100px)); padding: 4px; }
-.fishes .slot { height: 72px; justify-content: center; }
-.fishes .slot canvas { width: 100px; height: 60px; }
+.chooser .fishes { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; max-height: min(260px, calc(100dvh / var(--zoom) - var(--bench) - 100px)); padding: 4px; }
+.chooser .fishes .slot { height: 72px; justify-content: center; }
+.chooser .fishes .slot canvas { width: 100px; height: 60px; }
 
 /* --- what makes room for the workbench --- */
 

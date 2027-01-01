@@ -16,7 +16,6 @@
 .toy .price { position: absolute; top: 0; left: 50%; transform: translateX(-50%); }
 .toy:not(.notmine, .isout) .price, .toy:not(.isout) .now, .isout .price:not(.now) { display: none; }
 .toycard { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 20px; min-height: 64px; }
-.toycard button:disabled { --face: var(--button-off); }
 .purse { display: inline-flex; align-items: center; gap: 6px; padding: 5px 14px 8px 10px; color: var(--sun); border-image: var(--dark) 6 fill / 12px; }
 .running { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 8px 8px 14px; border-image: var(--slot-on) 6 fill / 12px; }
 .running button { flex: none; }

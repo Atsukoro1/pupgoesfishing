@@ -270,27 +270,6 @@ export function orchestra(ctx) {
 
   // --- the air ---------------------------------------------------------------
 
-  /** Endless noise through a filter whose strength wanders. */
-  function air(type, frequency, q, swing, every) {
-    const level = gain(0, nature);
-    const wave = gain(0.7, level);
-    const shape = filter(type, frequency, wave, q);
-    const node = ctx.createBufferSource();
-    node.buffer = hiss;
-    node.loop = true;
-    node.connect(shape);
-    node.start();
-    const slow = ctx.createOscillator();
-    slow.frequency.value = 1 / every;
-    slow.connect(gain(0.3, wave.gain));
-    slow.connect(gain(swing, shape.frequency));
-    slow.start();
-    return level;
-  }
-  const waves = air("lowpass", 420, 0.4, 130, 7.3);
-  const wind = air("bandpass", 520, 2.2, 210, 11.7);
-  const rain = air("bandpass", 3400, 0.35, 300, 5.1);
-
   /** Small sounds of the next second. */
   function scatter(at, mood) {
     const often = (times) => Math.random() < times;
@@ -323,13 +302,6 @@ export function orchestra(ctx) {
         tone(t, f * times, { level: 0.13 * part * mood.whale, attack: 1.1, decay: 2.8, slide: f * times * (up ? 1.55 : 0.68), to: calls });
       }
     }
-  }
-
-  function setAir(mood) {
-    const now = ctx.currentTime;
-    waves.gain.setTargetAtTime(0.22, now, 1.5);
-    wind.gain.setTargetAtTime(0.02 + (1 - mood.warm) * 0.16, now, 2);
-    rain.gain.setTargetAtTime(mood.raining ? 0.11 : 0, now, 2.5);
   }
 
   // --- what the pup does -----------------------------------------------------
@@ -385,6 +357,16 @@ export function orchestra(ctx) {
   /** When the last stroke of a brush was heard. */
   let painted = 0;
 
+  /** A roll that gets louder while the fish is only a shadow, see `.reveal` in
+   *  style.css, then a run of notes and a long chord. */
+  function fanfare(t, run, chord, long) {
+    splash(t, 0.2, 1000);
+    for (let k = 0; k < 14; k++) tone(t + 0.1 + k * 0.06, 150, { type: "triangle", level: 0.03 + k * 0.008, attack: 0.002, decay: 0.07, slide: 110, to: effects });
+    const at = t + 1;
+    chime(at, run, 0.075, 0.1, 0.9);
+    for (const note of chord) chime(at + run.length * 0.075, [note], 0, 0.06, long);
+  }
+
   const sounds = {
     cast(t) {
       const env = gain(0, effects);
@@ -399,11 +381,19 @@ export function orchestra(ctx) {
     },
     pull: (t) => splash(t, 0.1, 1300),
     bite(t) { splash(t, 0.18, 1000); chime(t + 0.03, [77, 84], 0.1, 0.13, 0.4); chime(t + 0.42, [77, 84], 0.1, 0.1, 0.4); },
+    // A deeper splash, and a question that is not answered yet.
+    rarebite(t) {
+      splash(t, 0.26, 700);
+      [65, 72, 77, 80, 84].forEach((note, k) => chime(t + 0.03 + k * 0.11, [note, note + 12], 0.04, 0.1, 0.6));
+      chime(t + 0.75, [84, 89], 0.1, 0.11, 0.6);
+    },
     reel(t) { for (let k = 0; k < 4; k++) chime(t + k * 0.05, [65 + k * 2], 0, 0.05, 0.08); },
     hit: (t) => chime(t, [81], 0, 0.12, 0.25),
     miss: (t) => tone(t, 190, { type: "triangle", level: 0.14, decay: 0.22, slide: 120, to: effects }),
     catch(t) { splash(t, 0.16, 1100); chime(t + 0.08, [65, 69, 72, 77], 0.085, 0.11); },
     rare(t) { splash(t, 0.2, 1100); chime(t + 0.08, [65, 69, 72, 76, 79, 84, 89], 0.1, 0.11, 1.5); },
+    epic: (t) => fanfare(t, [65, 69, 72, 77, 81, 84, 89], [65, 72, 77, 81], 1.8),
+    legendary: (t) => fanfare(t, [60, 65, 69, 72, 77, 81, 84, 89, 93, 96], [53, 60, 65, 69, 72, 77], 3),
     chat: (t) => chime(t, [84], 0, 0.08, 0.12),
     tick: (t) => knock(t, 0.03, 2.1),
     press: (t) => knock(t, 0.12, 1.25),
@@ -505,7 +495,7 @@ export function orchestra(ctx) {
   const kit = { ctx, gain, filter, noise, tone, pulse };
   return {
     ctx, music, nature, effects, voices, boombox, side, box, across, there, songs, tune,
-    writeBar, scatter, setAir, sounds, tapes: tapes(kit), say: mouth({ ...kit, out: voices }),
+    writeBar, scatter, sounds, tapes: tapes(kit), say: mouth({ ...kit, out: voices }),
   };
 }
 
@@ -664,7 +654,6 @@ function compose() {
     nextSecond = Math.max(nextSecond, now);
     while (nextSecond < now + 2) band.scatter(nextSecond++, mood);
   }
-  band.setAir(mood);
 }
 
 export const isOn = () => levels.on;

@@ -191,7 +191,7 @@ pub struct Hour {
 pub const MOON: (i32, i32, i32) = (780, 574, 92);
 /// The whale carries a light of its own, a little dimmer than the day.
 const GHOST: [i32; 3] = [226, 232, 256];
-const WHALE_EVERY_MS: u64 = 9 * 60 * 1000;
+pub const WHALE_EVERY_MS: u64 = 9 * 60 * 1000;
 const WHALE_TAKES_MS: u64 = 150 * 1000;
 
 pub struct Scene {

@@ -160,7 +160,7 @@ export function open({ onSound, askCode }) {
   const code = el("output.secret", {}, "Hidden");
   fill(dialog, "Options", el("div.columns.scroll", {},
     el("div", {},
-      el("section", {},
+      el("section", {}, el("h3", {}, "Sound"),
         loud("Music", "music", "note"), loud("Nature", "nature", "tree"),
         loud("Effects", "effects", "spark", () => sound.play("hit")), loud("Voices", "voices", "talk", () => hear("Hello there!"))),
       voiceSection()),

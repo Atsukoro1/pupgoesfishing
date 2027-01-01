@@ -1088,7 +1088,7 @@ fn fishing_works_on_an_isle() {
     }
     w.does(&rex, ClientMsg::StartReel);
     w.goes(&rex, LAKE);
-    assert!(notices(&mut rex).contains(&"It got away!".to_string()));
+    assert!(notices(&mut rex).iter().any(|n| n.ends_with("got away!")));
     w.does(&rex, ClientMsg::Tap { t_ms: 400 });
     assert_eq!(rex.read(), []);
 }

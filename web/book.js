@@ -1,7 +1,7 @@
 // The fish book: ten chapters of a hundred fish, with what the player caught.
 
 import { catalog, fishPicture, pup } from "./wasm.js";
-import { $, RARITY, el, fill, icon, length, number, refill, stars } from "./dom.js";
+import { $, RARITY, el, fill, icon, length, number, rarityName, refill, stars } from "./dom.js";
 import * as sound from "./sound.js";
 
 const dialog = $("#book");
@@ -11,6 +11,7 @@ const SHOW = ["All", "Missing", "Biting now"];
 const CHAPTER = 100;
 const PAGE = 20;
 const CHAPTERS = catalog.chapters.map(([title, home, verse, mascot], n) => ({ title, home, verse, mascot, first: n * CHAPTER }));
+const LEVELS = RARITY.map((name) => name.toLowerCase());
 /** The words a fish can be found by, besides its name. */
 const TAGS = catalog.fish.map((fish, id) => [
   RARITY[fish.rarity], ...["dawn", "day", "dusk", "night"].filter((_, n) => fish.times & (1 << n)),
@@ -45,6 +46,13 @@ export const mine = () => [...log.keys()].sort((a, b) => catalog.fish[b].rarity 
 export const chapterOf = (species) => {
   const n = Math.floor(species / CHAPTER);
   return { title: CHAPTERS[n].title, have: own(n), line: CHAPTERS[n].verse[own(n) / 25 - 1] };
+};
+
+/** The fish beside this one in its chapter, in the order of the book. */
+export const around = (species, far) => {
+  const first = Math.floor(species / CHAPTER) * CHAPTER;
+  const from = Math.max(first, Math.min(first + CHAPTER - 2 * far - 1, species - far));
+  return Array.from({ length: 2 * far + 1 }, (_, n) => ({ id: from + n, have: log.has(from + n) }));
 };
 
 export function record([species, count, best, shinies], first) {
@@ -97,8 +105,31 @@ function found() {
     if (show !== "All" && log.has(id)) return false;
     if (show === "Biting now" && !(fish.times & time && fish.weather !== (wet ? 1 : 2))) return false;
     const name = log.has(id) ? fish.name.toLowerCase() : "";
-    return words.every((w) => name.includes(w) || TAGS[id].includes(w));
+    // Or "common" would find the uncommon ones too.
+    return words.every((w) => name.includes(w) || (LEVELS.includes(w) ? LEVELS[fish.rarity] === w : TAGS[id].includes(w)));
   });
+}
+
+/** What is still missing in the water around the float and bites there now, the
+ *  rarest last: { chapter, title, missing }. Null without a line in the water. */
+export function goal() {
+  const at = pup.waters();
+  if (at < 0) return null;
+  const [n, zone] = [at & 255, at >> 8];
+  const [time, wet] = [now(), game.raining()];
+  const missing = catalog.fish.slice(n * CHAPTER, (n + 1) * CHAPTER).map((fish, row) => ({ fish, id: n * CHAPTER + row }))
+    .filter(({ fish, id }) => !log.has(id) && fish.zones & zone && fish.times & time && fish.weather !== (wet ? 1 : 2));
+  return { chapter: n, title: CHAPTERS[n].title, missing: missing.map(({ id }) => id).sort((a, b) => catalog.fish[a].rarity - catalog.fish[b].rarity) };
+}
+
+/** Opens the book where a fish is that can be caught right now. */
+export function openAt(n, species) {
+  fresh.clear();
+  game.onNews(false);
+  [chapter, query, show, chosen, page] = [n, "", "Biting now", species, 0];
+  page = Math.floor(Math.max(0, found().indexOf(species)) / PAGE);
+  render();
+  dialog.showModal();
 }
 
 /** A line of a hundred with a mark at every quarter. */
@@ -117,9 +148,21 @@ function go(to) {
   render(true);
 }
 
+/** All fish of a rarity, wherever they live. */
+function look(rarity) {
+  [chapter, chosen, page, query, show] = [null, null, 0, rarity, "All"];
+  sound.play("page");
+  render(true);
+}
+
 /** Leads back to where the open page was reached from. Wide screens have flags
  *  for this. */
 const back = (title, onclick) => el("button.tool.back", { type: "button", title, onclick }, icon("left"));
+
+/** How rare it is, in words. */
+const odds = (rarity) => catalog.odds[rarity][0] < 2 ? "Most catches" : `1 in ${number(catalog.odds[rarity][0])}`;
+/** The least that a fish of a rarity pays. */
+const worth = (rarity) => catalog.fish.find((fish) => fish.rarity === rarity).worth;
 
 function contents() {
   return el("section.page", {},
@@ -135,8 +178,12 @@ function sheet() {
       el("div.tally", {}, RARITY.map((name, r) => {
         const all = catalog.fish.filter((f) => f.rarity === r).length;
         const have = [...log.keys()].filter((id) => catalog.fish[id].rarity === r).length;
-        return el("div", {}, stars(r), bar(have, all), el("small", {}, `${have}/${all}`));
-      })));
+        return el("button.bare", { type: "button", title: `Show the ${name.toLowerCase()} fish`, onclick: () => look(name) },
+          rarityName(r), bar(have, all), el("small", {}, `${have}/${all}`),
+          el("span.quiet", {}, `${odds(r)}, from ${number(worth(r))} coins`));
+      })),
+      el("p", {}, `Reel in by hand: after a perfect one, a legendary fish is 1 in ${number(catalog.odds[4][1])}.`),
+      el("p", {}, "The first fish of every kind pays three times its price."));
   }
   const c = CHAPTERS[chapter];
   const have = own(chapter);
@@ -155,6 +202,7 @@ function details() {
   return el("section.page.chosen", {},
     el("header", {}, back("Back to the fish", () => choose(null)), el("strong", {}, mine ? fish.name : riddle(fish.name)), stars(fish.rarity)),
     el(`div.water${mine ? "" : ".unknown"}`, {}, fishPicture(chosen)),
+    el("p.row", {}, rarityName(fish.rarity), el("span.quiet", {}, `${odds(fish.rarity)}, pays from ${number(fish.worth * (mine ? 1 : 3))} coins${mine ? "" : " the first time"}`)),
     el("div.row", {}, when(fish), el("p", { style: "flex:1" }, where(fish))),
     el("dl.facts", {},
       fact("Caught", mine ? number(mine.count) : "0"),
@@ -184,7 +232,7 @@ function fishes(flipped) {
   const all = found();
   const pages = pagesOf(all);
   page = Math.min(page, pages - 1);
-  const cards = all.slice(page * PAGE, page * PAGE + PAGE).map((id) => el(`button.slot.fish${log.has(id) ? "" : ".unknown"}`, {
+  const cards = all.slice(page * PAGE, page * PAGE + PAGE).map((id) => el(`button.slot.fish.r${catalog.fish[id].rarity}${log.has(id) ? "" : ".unknown"}`, {
     type: "button", "aria-pressed": id === chosen, "data-key": `fish ${id}`, title: log.has(id) ? catalog.fish[id].name : "Not caught yet",
     onclick: () => choose(id === chosen ? null : id),
   }, fishPicture(id), fresh.has(id) && el("em", {}, "New")));

@@ -13,7 +13,6 @@ pub mod canvas;
 pub mod deeds;
 pub mod dice;
 pub mod exports;
-pub mod fish_extras;
 pub mod fish_shapes;
 pub mod ground;
 pub mod light;

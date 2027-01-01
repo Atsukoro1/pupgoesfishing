@@ -54,11 +54,12 @@
   <div id="holds"></div>
   <p id="call" role="status"></p>
   <div class="corner right" id="actions">
+    <button type="button" id="goal" hidden></button>
     <p id="hint"></p>
     <div class="row">
       <button class="round" id="sit" title="Sit or stand (X)"><i class="icon" data-icon="sit"></i></button>
       <button class="round away" id="pull" title="Pull the line in (R)" disabled><i class="icon" data-icon="pull"></i><kbd aria-hidden="true">R</kbd></button>
-      <button class="round" id="act"><i class="icon"></i><kbd aria-hidden="true">Space</kbd></button>
+      <button class="round" id="act"><i class="icon"></i><b></b><kbd aria-hidden="true">Space</kbd></button>
     </div>
   </div>
 </div>
@@ -67,23 +68,22 @@
 
 <div id="meet" role="dialog" aria-label="Together" hidden></div>
 
-<main id="start">
-  <h1><span>Pup</span> <span>goes</span> <span>fishing</span></h1>
+<main id="start" data-step="title">
+  <h1>Pup goes fishing</h1>
   <p id="called" hidden><i class="icon" data-icon="letter"></i><span></span></p>
-  <form id="join" autocomplete="off">
-    <div id="startstage"><canvas width="96" height="66"></canvas></div>
-    <div class="row centre" id="startlook">
-      <button type="button" id="startdice" disabled><i class="icon" data-icon="dice"></i>Surprise me</button>
-      <button type="button" id="startmake" disabled><i class="icon" data-icon="paw"></i>Make my pup</button>
-    </div>
+  <button type="button" class="pad" id="begin" disabled>Loading</button>
+  <form id="join" autocomplete="off" inert>
+    <div id="startstage"><canvas width="48" height="52"></canvas></div>
+    <button type="button" class="pad" id="startdice" disabled>Surprise me</button>
+    <button type="button" class="pad" id="startmake" disabled>Make my pup</button>
     <label id="nameline"><input id="name" maxlength="16" placeholder="Name your pup" aria-label="The name of your pup" spellcheck="false"></label>
-    <button class="main big" id="play" disabled>Loading...</button>
-    <div class="row centre">
-      <button type="button" class="chip2" id="usecode" disabled>I have a recovery code</button>
-      <button type="button" class="chip2" id="newpup" hidden disabled>Start a new pup</button>
-    </div>
-    <p class="error" id="starterror" role="alert"></p>
+    <button class="main big pad" id="play" disabled>Go fishing</button>
   </form>
+  <div id="startlinks">
+    <button type="button" id="newpup" hidden disabled>Start a new pup</button>
+    <button type="button" id="usecode" disabled>I have a recovery code</button>
+  </div>
+  <p class="error" id="starterror" role="alert"></p>
 </main>
 
 <dialog id="creator" class="board" aria-label="My pup"></dialog>

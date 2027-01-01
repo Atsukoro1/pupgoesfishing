@@ -97,11 +97,13 @@ const CURIOUS: u32 = 2;
 /// and so does one in its home waters. Rain is at home wherever it falls.
 const AT_HOME: u32 = 10;
 
-/// Picks a rarity from 0 to 4. `quality` is 0 for idle fishing and up to 100
-/// for a perfect reel.
-fn roll_rarity(quality: u32, rng: &mut Rng) -> usize {
+/// The rarity from 0 to 4 that a bite turns out to be. Its luck is drawn when it
+/// bites, anything up to `u32::MAX`; `quality` is 0 for idle fishing and up to
+/// 100 for a perfect reel, which never makes it less rare.
+fn rarity_of(luck: u32, quality: u32) -> usize {
     let chances = ODDS.map(|(base, boost)| base * (100 + quality.min(100) * boost));
-    let mut pick = rng.below(chances.iter().sum());
+    let all: u32 = chances.iter().sum();
+    let mut pick = ((luck as u64 * all as u64) >> 32) as u32;
     for (rarity, chance) in chances.into_iter().enumerate() {
         if pick < chance {
             return rarity;
@@ -111,9 +113,15 @@ fn roll_rarity(quality: u32, rng: &mut Rng) -> usize {
     0
 }
 
-/// Rolls a catch: first how rare it is, then which of the fish that bite here
-/// and now it is. `known` tells whether the pup caught a species before.
-pub fn roll(c: &Conditions, quality: u32, known: impl Fn(u16) -> bool, rng: &mut Rng) -> Option<Catch> {
+/// How rare the fish on the hook is at least, however it is reeled in.
+pub fn at_least(luck: u32) -> u8 {
+    rarity_of(luck, 0) as u8
+}
+
+/// Rolls a catch: how rare it is follows from `luck`, and then it is one of the
+/// fish that bite here and now. `known` tells whether the pup caught a species
+/// before.
+pub fn roll(c: &Conditions, quality: u32, luck: u32, known: impl Fn(u16) -> bool, rng: &mut Rng) -> Option<Catch> {
     let all = fish::species_of(c.location);
     let id = |row: usize| c.location * IDS_PER_LOCATION + row as u16;
     let weight = |row: usize| {
@@ -121,7 +129,7 @@ pub fn roll(c: &Conditions, quality: u32, known: impl Fn(u16) -> bool, rng: &mut
         let home = chapter == c.home as usize || chapter == fish::RAIN && c.raining;
         (if known(id(row)) { 1 } else { CURIOUS }) * (if home { AT_HOME } else { 1 })
     };
-    let wanted = roll_rarity(quality, rng);
+    let wanted = rarity_of(luck, quality);
     // Should nothing so rare bite here, something simpler does.
     for rarity in (0..=wanted).rev() {
         let here = || all.iter().enumerate().filter(|(_, s)| s.rarity as usize == rarity && bites(s, c));
@@ -157,10 +165,56 @@ pub fn value(c: &Catch) -> u32 {
     coins * if c.shiny { 5 } else { 1 }
 }
 
+/// How many times its price the first fish of a kind pays.
+const FIRST_TIMES: u32 = 3;
+
+/// Coins that a pup gets for a catch. `first` is a kind it never had before.
+pub fn reward(c: &Catch, first: bool) -> u32 {
+    value(c) * if first { FIRST_TIMES } else { 1 }
+}
+
+/// A fish of a rarity from 0 to 4 is about one in this many, without and with
+/// a perfect reel.
+pub fn one_in(rarity: usize) -> [u32; 2] {
+    [0, 100].map(|quality| {
+        let chance = |(base, boost): (u32, u32)| base * (100 + quality * boost);
+        let all: u32 = ODDS.into_iter().map(chance).sum();
+        let this = chance(ODDS[rarity]);
+        (all + this / 2) / this
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fish::zone;
+
+    #[test]
+    fn rarer_fish_are_rarer_and_pay_more() {
+        let odds: Vec<_> = (0..5).map(one_in).collect();
+        assert!(odds.is_sorted_by(|a, b| a[0] < b[0]), "{odds:?}");
+        assert!(odds[2..].iter().all(|[alone, perfect]| perfect < alone), "{odds:?}");
+        let mut best = 0;
+        for rarity in [Rarity::Common, Rarity::Uncommon, Rarity::Rare, Rarity::Epic, Rarity::Legendary] {
+            let row = fish::species_of(0).iter().position(|s| s.rarity == rarity).unwrap();
+            let c = Catch { species: row as u16, size_mm: fish::species_of(0)[row].min_mm, shiny: false };
+            assert!(value(&c) > best);
+            assert_eq!(reward(&c, true), value(&c) * 3);
+            assert_eq!(reward(&c, false), value(&c));
+            best = value(&c);
+        }
+    }
+
+    #[test]
+    fn a_better_reel_never_makes_it_less_rare() {
+        for n in 0..200_000u32 {
+            let luck = n * 21_474;
+            let all: Vec<_> = [0, 25, 50, 75, 100].map(|quality| rarity_of(luck, quality)).into();
+            assert!(all.is_sorted(), "{all:?} for {luck}");
+            assert_eq!(all[0], at_least(luck) as usize);
+        }
+        assert_eq!((at_least(0), at_least(u32::MAX)), (0, 4));
+    }
 
     const TIMES: [u8; 4] = [time::DAWN, time::DAY, time::DUSK, time::NIGHT];
     const ZONES: [u8; 3] = [zone::SHORE, zone::REEDS, zone::DEEP];
@@ -192,7 +246,8 @@ mod tests {
             for c in everywhere() {
                 // Known fish step back and every water has its turn, so this ends soon.
                 let c = Conditions { home: (n % 10) as u8, ..c };
-                let got = roll(&c, 100, |id| seen[id as usize], &mut rng).unwrap();
+                let luck = rng.next_u64() as u32;
+                let got = roll(&c, 100, luck, |id| seen[id as usize], &mut rng).unwrap();
                 let s = fish::get(got.species).unwrap();
                 assert!(bites(s, &c));
                 assert!((s.min_mm..=s.max_mm).contains(&got.size_mm));
@@ -213,7 +268,9 @@ mod tests {
             let (mut sum, mut seen, rolls) = (0, [0; 5], 480_000);
             for _ in 0..rolls / 24 {
                 for c in everywhere() {
-                    let got = roll(&c, quality, |id| id % 2 == 0, &mut rng).unwrap();
+                    let luck = rng.next_u64() as u32;
+                    let got = roll(&c, quality, luck, |id| id % 2 == 0, &mut rng).unwrap();
+                    assert!(fish::get(got.species).unwrap().rarity as u8 >= at_least(luck));
                     sum += value(&Catch { shiny: false, ..got });
                     seen[fish::get(got.species).unwrap().rarity as usize] += 1;
                 }
@@ -235,7 +292,10 @@ mod tests {
             let (zone, raining) = (if home == 5 { zone::DEEP } else { zone::SHORE }, home as usize == fish::RAIN);
             let c = Conditions { location: 0, zone, time: time::DUSK, raining, home };
             let at_home = (0..20_000)
-                .filter(|_| roll(&c, 0, |_| true, &mut rng).unwrap().species / 100 == home as u16)
+                .filter(|_| {
+                    let luck = rng.next_u64() as u32;
+                    roll(&c, 0, luck, |_| true, &mut rng).unwrap().species / 100 == home as u16
+                })
                 .count();
             println!("chapter {home}: {} %", at_home / 200);
             assert!(at_home > 6_000, "only {at_home} fish of chapter {home} in its own water");

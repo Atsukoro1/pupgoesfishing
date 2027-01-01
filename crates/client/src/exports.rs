@@ -13,6 +13,7 @@ use crate::scene::{WALKER, sample};
 use pup_shared::fish;
 use pup_shared::isle::{CLIMATES, GROUPS, ISLE_SLOT, ITEMS, Item, LAND_SLOT, LEVELS, MAX_THINGS, MAX_TITLE_CHARS, Make, shows_fish};
 use pup_shared::look::{Look, MARK_COLORS, PARTS, SLOT_NAMES, SLOTS, Slot, items, part, presets, slot};
+use pup_shared::rules;
 use pup_shared::proto::{Dir, Goal, Trust};
 use pup_shared::rng::Rng;
 use pup_shared::together::DEEDS;
@@ -98,6 +99,27 @@ pub extern "C" fn start(width: i32, height: i32, seed: u32, unix_ms: f64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn resize(width: i32, height: i32) {
     page(|p| p.app.scene.resize(width, height));
+}
+
+/// What the start screen shows: the pup fishing on the pier (0) or the dock
+/// (1). The middle of the screen is `x` and `y` away from there.
+#[unsafe(no_mangle)]
+pub extern "C" fn lobby(spot: u32, x: f32, y: f32) {
+    page(|p| {
+        p.app.show_lobby(spot as usize, (x, y));
+        p.app.dress_lobby(p.draft.clone());
+    });
+}
+
+/// How far the view still is from that place, sideways and downwards.
+#[unsafe(no_mangle)]
+pub extern "C" fn lobby_x() -> f32 {
+    page(|p| p.app.lobby_ahead().0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lobby_y() -> f32 {
+    page(|p| p.app.lobby_ahead().1)
 }
 
 /// Draws a frame, which is a pixel larger than the screen each way, and
@@ -292,6 +314,13 @@ pub extern "C" fn buy(slot: u32, row: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn surroundings(what: u32) -> f32 {
     page(|p| p.app.surroundings()[what as usize % 3])
+}
+
+/// The chapter of the water around the float, and 256 times the bit of its
+/// zone. -1 without a line in the water.
+#[unsafe(no_mangle)]
+pub extern "C" fn waters() -> i32 {
+    page(|p| p.app.waters().map_or(-1, |(home, zone)| home as i32 | (zone as i32) << 8))
 }
 
 /// Minute of the day at the lake, in Prague time.
@@ -714,10 +743,11 @@ pub extern "C" fn catalog() -> usize {
         let rows = items(*s).iter().map(|i| format!("[{},{}]", json(i.name), i.price));
         format!("{{\"name\":{},\"items\":{}}}", json(SLOT_NAMES[*s as usize]), join(rows.collect()))
     });
-    let fishes = fish::species_of(0).iter().map(|s| {
+    let fishes = fish::species_of(0).iter().enumerate().map(|(id, s)| {
         format!(
-            "{{\"name\":{},\"rarity\":{},\"times\":{},\"zones\":{},\"weather\":{},\"min\":{},\"max\":{}}}",
-            json(s.name), s.rarity as u8, s.times, s.zones, s.weather as u8, s.min_mm, s.max_mm
+            "{{\"name\":{},\"rarity\":{},\"times\":{},\"zones\":{},\"weather\":{},\"min\":{},\"max\":{},\"worth\":{}}}",
+            json(s.name), s.rarity as u8, s.times, s.zones, s.weather as u8, s.min_mm, s.max_mm,
+            rules::value(&rules::Catch { species: id as u16, size_mm: s.min_mm, shiny: false })
         )
     });
     let chapters = fish::CHAPTERS.iter().map(|c| {
@@ -744,7 +774,7 @@ pub extern "C" fn catalog() -> usize {
         ITEM_SIZE.0, ITEM_SIZE.1,
     );
     let all = format!(
-        "{{\"isle\":{isle},\"chapters\":{},\"deeds\":{},\"toys\":{},\"tapes\":{},\"voices\":{},\"toySize\":[{},{}],\"parts\":{},\"slots\":{},\"presets\":{},\"marks\":{},\"fish\":{},\"pup\":[{},{}],\"walker\":[{},{}],\"fishSize\":[{},{}]}}",
+        "{{\"isle\":{isle},\"chapters\":{},\"deeds\":{},\"toys\":{},\"tapes\":{},\"voices\":{},\"toySize\":[{},{}],\"parts\":{},\"slots\":{},\"presets\":{},\"marks\":{},\"fish\":{},\"odds\":{},\"pup\":[{},{}],\"walker\":[{},{}],\"fishSize\":[{},{}]}}",
         join(chapters.collect()),
         join(deeds.collect()),
         join(toys.collect()),
@@ -756,6 +786,7 @@ pub extern "C" fn catalog() -> usize {
         join(presets().iter().map(|(name, _)| json(name)).collect()),
         join(MARK_COLORS.iter().map(|c| json(&format!("#{c:06x}"))).collect()),
         join(fishes.collect()),
+        join((0..5).map(|r| format!("{:?}", rules::one_in(r))).collect()),
         art_pup::W, art_pup::H, WALKER.0, WALKER.1, art_fish::W, art_fish::H,
     );
     output(all.as_bytes())
