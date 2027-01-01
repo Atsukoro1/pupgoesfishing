@@ -1,4 +1,5 @@
-//! What pups put on their own isles: furniture, garden things and wonders.
+//! What pups put on their own isles: furniture, garden things and wonders. And
+//! the houses of the harbour, which are built with the same tools.
 
 mod garden;
 mod garden_houses;
@@ -6,6 +7,9 @@ mod garden_plants;
 mod garden_seats;
 mod garden_things;
 mod garden_wonders;
+mod harbour;
+mod harbour_lake;
+mod harbour_shops;
 mod home;
 mod home_fish;
 mod home_lights;
@@ -14,9 +18,12 @@ mod home_rugs;
 mod home_seats;
 
 use crate::art_props::Sprite;
+pub(crate) use harbour::{HONEY, RED, TIMBER, paper};
 use crate::canvas::Canvas;
 use pup_shared::isle::{ITEMS, Make};
 use pup_shared::map::Prop;
+
+pub use harbour::{Cup, DOORS, RINGS_MS, TEA_HOUSE, TOWER, door_of, draw_bell, draw_cup, draw_open, light_before};
 
 /// A light that a thing gives off.
 pub struct Glow {
@@ -40,6 +47,9 @@ pub struct Moving<'a> {
 
 /// How many different pictures there are of a kind.
 pub fn looks(kind: Prop) -> usize {
+    if harbour::is_harbour(kind) {
+        return harbour::looks(kind);
+    }
     ITEMS.iter().find(|i| i.make == Make::Thing(kind)).map_or(1, |i| i.looks as usize)
 }
 
@@ -54,6 +64,9 @@ fn is_home(kind: Prop) -> bool {
 
 /// The picture of a thing, without what moves on it.
 pub fn draw(kind: Prop, look: usize) -> Sprite {
+    if harbour::is_harbour(kind) {
+        return harbour::draw(kind, look);
+    }
     if is_home(kind) { home::draw(kind, look) } else { garden::draw(kind, look) }
 }
 
@@ -61,7 +74,15 @@ pub fn glow(kind: Prop, look: usize) -> Option<Glow> {
     if is_home(kind) { home::glow(kind, look) } else { garden::glow(kind, look) }
 }
 
+/// All the lights of a thing; houses have several.
+pub fn lights(kind: Prop, look: usize) -> Vec<Glow> {
+    if harbour::is_harbour(kind) { harbour::lights(kind, look) } else { glow(kind, look).into_iter().collect() }
+}
+
 /// Draws flames, water, a turning wheel or a fish over the picture of a thing.
 pub fn draw_moving(frame: &mut Canvas, kind: Prop, look: usize, it: &Moving) {
+    if harbour::is_harbour(kind) {
+        return harbour::draw_moving(frame, kind, look, it);
+    }
     if is_home(kind) { home::draw_moving(frame, kind, look, it) } else { garden::draw_moving(frame, kind, look, it) }
 }

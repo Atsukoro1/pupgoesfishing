@@ -27,7 +27,7 @@ const PLUM: u32 = 0x3A2342;
 
 /// Broad daylight.
 fn noon() -> View {
-    View { corner: (0, 0), clock: 5_200, now_ms: 0, minute: 750.0, rain: 0.0, me: None, mark: None, deeds: Vec::new(), holds: Vec::new() }
+    View { corner: (0, 0), clock: 5_200, now_ms: 0, minute: 750.0, rain: 0.0, me: None, mark: None, deeds: Vec::new(), holds: Vec::new(), strays: Vec::new(), answers: Vec::new(), doors: Vec::new(), bell: None, trader: None }
 }
 
 impl Scene {
@@ -139,7 +139,7 @@ impl Scene {
         let view = noon();
         let frame = std::mem::replace(&mut self.frame, Canvas::new(ROOM, ROOM));
         let s = self.sprites.get(it.picture);
-        let still = Breeze { wind: 0.0, gust: 0.0, lift: 0, split: 0 };
+        let still = Breeze { wind: 0.0, gust: 0.0, swing: 0.0, lift: 0, split: 0 };
         let art = &mut self.frame;
         each_pixel(s, &it, (0, 0), &still, |x, y, p| {
             if p >= OPAQUE { art.set(x, y, p & 0xFF_FFFF) } else { art.glow(x, y, p) }

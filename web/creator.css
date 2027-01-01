@@ -27,7 +27,7 @@
 
 .tabs { display: flex; flex: none; padding: 0 8px; margin-bottom: -4px; }
 .tabs span { white-space: nowrap; }
-.tabs button, .tabs button:active:not(:disabled), .tabs button[aria-pressed="true"] { position: relative; --face: var(--tab); --over: var(--tab-on); --down: var(--tab-on); min-height: 42px; padding: 7px 12px 9px 9px; gap: 6px; border-image-slice: 8 8 2 8 fill; border-image-width: 16px 16px 4px 16px; margin-top: 6px; }
+.tabs button, .tabs button:active:not(:disabled), .tabs button[aria-pressed="true"] { position: relative; --face: var(--tab); --over: var(--tab-on); --down: var(--tab-on); min-height: 42px; padding: 7px 9px 9px 7px; gap: 5px; border-image-slice: 8 8 2 8 fill; border-image-width: 16px 16px 4px 16px; margin-top: 6px; }
 .tabs button[aria-pressed="true"] { z-index: 1; margin-top: 0; min-height: 48px; }
 /* A price tag where something is not paid for. */
 .tabs .due::after, .sub .due::after { content: ""; position: absolute; right: -2px; top: -4px; width: 20px; height: 12px; border-image: var(--tag) 5 5 5 9 fill / 4px 4px 4px 10px; }
@@ -76,6 +76,17 @@
 .inks .ink { width: auto; height: 36px; }
 .ink, .ink:active:not(:disabled), .ink[aria-pressed="true"] { min-height: 0; padding: 0; border-image: none; background: repeating-conic-gradient(#e6d8b8 0 25%, #f6ecd2 0 50%) 0 0 / 14px 14px; }
 .ink[aria-pressed="true"] { box-shadow: inset 0 0 0 4px var(--ink), inset 0 0 0 8px var(--sun); }
+
+/* What the pup tells about itself. */
+.tells { display: flex; align-items: center; gap: 8px; }
+.tells input { flex: 1; }
+.aboutme { display: flex; flex-direction: column; gap: 12px; }
+.aboutme .trophies { flex-wrap: wrap; margin: 0; }
+.aboutme .trophies .quiet { flex: 1 1 200px; }
+.mytitles { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 10px; }
+.mytitle { justify-content: center; min-height: 52px; }
+.riddle { color: var(--ink-soft); }
+.riddle i { font-style: normal; color: var(--ink); }
 
 /* What is not paid for, and the buttons for it. They are only invisible when
    there is nothing to pay, so that no button ever moves under the pointer. */
@@ -322,3 +333,6 @@ body:has(#creator[open] .away) #offline { display: none; }
   #picker .colours { flex-direction: row; overflow: auto hidden; scrollbar-width: none; }
   #picker .ready { flex: none; overflow: visible; }
 }
+
+/* At the counter of a shop nobody gets another name or another face. */
+.shop .nameplate, .shop .dice { visibility: hidden; }

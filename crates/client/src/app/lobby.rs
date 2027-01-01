@@ -4,11 +4,12 @@
 use super::{App, glide};
 use crate::art_pup::{self, Frame};
 use crate::canvas::Canvas;
-use crate::scene::{LineView, PupView, WHALE_EVERY_MS};
+use crate::scene::{LineView, PupView};
 use pup_shared::look::{Look, Slot};
-use pup_shared::map::Map;
+use pup_shared::map::{Map, NATURE, PIER_Y, TILE};
 use pup_shared::proto::Dir;
 use pup_shared::rules::{minute_of_day, moon_age};
+use pup_shared::whale;
 use std::collections::HashMap;
 
 /// Minute of the day on the start screen.
@@ -41,10 +42,10 @@ impl Default for Lobby {
 
 /// Where the pup sits on the pier, and where the one on the dock stands.
 fn spots(map: &Map) -> [(i32, i32); 2] {
-    let row = 34 * 16;
+    let row = PIER_Y * TILE;
     let pier = (0..500).rev().find(|&x| map.walkable(x, row + 14)).unwrap_or(396);
     let middle = map.spawn.0;
-    let dock = (480..map.spawn.1).step_by(4).find(|&y| map.walkable(middle, y)).unwrap_or(map.spawn.1);
+    let dock = ((NATURE.1 + 30) * TILE..map.spawn.1).step_by(4).find(|&y| map.walkable(middle, y)).unwrap_or(map.spawn.1);
     [(pier - 8, row + 12), (middle, dock + 20)]
 }
 
@@ -52,7 +53,7 @@ impl App {
     /// Shows the pier (0) or the dock (1). The middle of the screen is `off`
     /// away from the pup there.
     pub fn show_lobby(&mut self, spot: usize, off: (f32, f32)) {
-        if self.visit.take().is_some() {
+        if self.visit.take().is_some() | self.inside.take().is_some() {
             self.scene.show_lake();
         }
         let spots = spots(&self.scene.place.map);
@@ -120,7 +121,7 @@ impl App {
         let to_full = (0.5 - moon_age(now)) * self.faded();
         let at = (now as f64 + to_full as f64 * MONTH_MS) as u64;
         // No whale swims by in the last minutes before the next one.
-        at - at % WHALE_EVERY_MS + WHALE_EVERY_MS / 2
+        at - at % whale::EVERY_MS + whale::EVERY_MS / 2
     }
 
     /// How much of the evening is left, gently.
@@ -164,16 +165,18 @@ impl Lobby {
             lift: 0,
             asks: None,
             caged: false,
+            cup: None,
             art: self.art.get(&pose(now))?,
             sitting: true,
             emote: None,
             prize: None,
             exhaling: now as u64 % 2600 < 1100,
             between: None,
+            fled: None,
             line: Some(LineView {
                 bobber: (x + LINE.0, y + LINE.1),
                 colors: self.look.dye(Slot::Rod),
-                biting: false,
+                calls: false, fish: None,
                 age: 30.0,
             }),
         })

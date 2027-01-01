@@ -143,7 +143,7 @@ fn arriving_tells_the_place_first_and_the_pup_last() {
     let msgs = ada.read();
     assert!(matches!(&msgs[0], ServerMsg::Welcome { .. }));
     assert!(matches!(&msgs[1], ServerMsg::Place { owner: LAKE, isle, build: false, .. } if isle.is_empty()));
-    assert!(matches!(&msgs[2..], [ServerMsg::Player(p)] if p.who == who), "{msgs:?}");
+    assert!(matches!(&msgs[2..], [ServerMsg::Strays(_), ServerMsg::Player(p)] if p.who == who), "{msgs:?}");
 
     w.does(&rex, ClientMsg::SetIsle { title: "  Kopec \n u vody ".into(), open: true });
     w.g.players.get_mut(&rex.id).unwrap().owned.insert((TOY_SLOT, BALL));

@@ -2,10 +2,15 @@
 //! what the page needs to know. It never calls JavaScript; the page passes
 //! input in and collects messages and events with `next_out`.
 
+mod boats;
 mod build;
+mod harbour;
 mod lobby;
 mod places;
+mod rooms;
+mod sleeper;
 
+use crate::art_props::smooth;
 use crate::art_fish;
 use crate::art_hold;
 use crate::art_pup::{self, Frame};
@@ -13,15 +18,20 @@ use crate::art_toys::{self, Moment};
 use crate::canvas::Canvas;
 use crate::deeds;
 use crate::scene::place::GRID;
-use crate::scene::{DeedView, HoldView, LineView, Prize, PupView, Scene, ToyView, View};
+use crate::scene::{AnswerView, DeedView, FishView, FledView, HoldView, LineView, Prize, PupView, Scene, StrayView, ToyView, Tug, View};
 use build::Building;
+use harbour::{Behind, Harbour};
 use lobby::Lobby;
 use places::{Passage, Visit};
+use rooms::{Inside, TRADER};
+use pup_shared::byname::{self, Profile};
+use pup_shared::drift::{DASH_MS, Way};
 use pup_shared::hold;
 use pup_shared::look::{Look, Slot};
-use pup_shared::map::{CAST_RANGE, H, TILE, W};
-use pup_shared::proto::{ClientMsg, Dir, Goal, LogEntry, Motion, Player, Pose, ServerMsg, VERSION, WALK_SPEED};
-use pup_shared::reel::{BAR, HITS_TO_LAND, MISSES_TO_LOSE, Reel, Step};
+use pup_shared::map::CAST_RANGE;
+use pup_shared::proto::{ClientMsg, Dir, Goal, LogEntry, Motion, Player, Pose, ServerMsg, Stray, VERSION, WALK_SPEED};
+use pup_shared::reel::{BAR, CALM_MS, DIVE_MS, MISSES_TO_LOSE, Reel, Step, Tap};
+use pup_shared::sleeper::leash as leash_of;
 use pup_shared::together::{CAGE, DEEDS, LEASH, in_reach};
 use pup_shared::toys::{Act, Board, EMPTY, NEAR, Outcome, Placed, State};
 use pup_shared::voice::Voice;
@@ -48,14 +58,30 @@ const LOOK_PER_SEC: f32 = 4.0;
 const WALKERS: usize = 8;
 const MARK_MS: f64 = 700.0;
 const AFTER_BITE_MS: f64 = 700.0;
+/// So long a wake can be seen after a fish has dashed off with a float.
+const WAKE_MS: u64 = 25_000;
+/// A float that was let go drifts back to its way for this long.
+const SLIPS_MS: f32 = 700.0;
+/// The float of a pup whose own is gone.
+const CORK: u32 = 0xC79A6B;
 /// A cast without an answer from the server may be repeated after this time.
 const CAST_WAITS_MS: f64 = 2000.0;
 /// The line comes out with a fish, and flies out again after this time.
 const RECAST_MS: f64 = 1500.0;
+/// The star whale answers so long after a fish was landed in its pool, and after
+/// one that is a secret at first. So long its stars fall.
+const ANSWERS_MS: f64 = 900.0;
+const ANSWERS_LATE_MS: f64 = 2200.0;
+const ANSWER_MS: f64 = 4000.0;
+/// A fight may last longer than the pool stays, and most fights of others are
+/// not seen, so they count as this long.
+const FIGHT_MS: u64 = 8_000;
 /// The mouth opens and closes this often while a pup talks.
 const SYLLABLE_MS: u64 = 95;
 /// The middle of the lake, which the start screen looks at.
 const LAKE: (f32, f32) = (770.0, 515.0);
+/// An ear that nobody scratches: no pup has this number.
+const EMPTY_PAW: u32 = 0;
 
 pub mod key {
     pub const UP: u8 = 1;
@@ -88,6 +114,25 @@ struct Actor {
     cast_at: f64,
     /// Talks until then.
     talks: f64,
+    hook: Option<Hook>,
+    fled: Option<Fled>,
+}
+
+/// Where the float in the lip of a fish is, next to that of the line: it comes
+/// there from where it was hooked.
+fn beside(float: (f32, f32), s: &Stray, age: f32) -> (f32, f32) {
+    let t = smooth((age / 0.5).clamp(0.0, 1.0));
+    let (x, y) = (s.run.at.0 as f32, s.run.at.1 as f32);
+    (x + (float.0 + 7.0 - x) * t, y + (float.1 + 2.0 - y) * t)
+}
+
+/// What bites on the player's own line.
+#[derive(Clone, Copy)]
+struct Bite {
+    seed: u32,
+    rarity: u8,
+    /// How often it got away, if it has a float already.
+    tired: Option<u8>,
 }
 
 struct Toy {
@@ -133,9 +178,44 @@ const DEED_WAITS_MS: f64 = 1300.0;
 
 struct Reeling {
     reel: Reel,
+    /// Lies ahead while the float is under.
     swing_from: f64,
-    /// Whether the last tap hit, and when it was.
-    last: Option<(bool, f64)>,
+    /// What the last tap was, and when.
+    last: Option<(Tap, f64)>,
+    /// Where the float stopped after the last hit. The water is still, and the
+    /// server says what comes next.
+    still: Option<u32>,
+}
+
+/// What hangs on the line of a pup.
+struct Hook {
+    rarity: u8,
+    /// Half the length of its shadow.
+    shadow: u8,
+    since: f64,
+    /// It took the line from another fish.
+    pulled: bool,
+    /// Own hits since then.
+    hits: u32,
+    /// The part of the day when it took the line, one bit from `fish::time`.
+    time: u8,
+}
+
+impl Hook {
+    fn view(&self, now: f64) -> FishView {
+        let age = ((now - self.since) / 1000.0) as f32;
+        FishView { rarity: self.rarity, shadow: self.shadow, age, pulled: self.pulled, hits: self.hits }
+    }
+}
+
+/// A fish that swims off.
+struct Fled {
+    shadow: u8,
+    since: f64,
+    /// Where it, its nose and the float were.
+    from: Tug,
+    /// Away from the pup, one pixel long.
+    away: (f32, f32),
 }
 
 pub struct App {
@@ -154,6 +234,10 @@ pub struct App {
     who: Option<u32>,
     /// The isle where the player is, `None` at the lake.
     visit: Option<Visit>,
+    /// The shop where the player is.
+    inside: Option<Inside>,
+    /// How wide and tall its trader is, once it was drawn.
+    trader_size: (i32, i32),
     /// The way to another place, while clouds close over the old one.
     passage: Option<Passage>,
     /// Where the pup goes once everything it has built is sent.
@@ -163,19 +247,33 @@ pub struct App {
     /// The camera goes to the pup at once, because it is somewhere else now.
     arrived: bool,
     building: Building,
+    fleet: boats::Fleet,
     raining: bool,
     rain: f32,
     keys: u8,
     path: Vec<(i32, i32)>,
     cast_after: Option<(i32, i32)>,
+    /// The float of this pup is what the cast is for, wherever it is by then.
+    chase: Option<u32>,
+    /// Fish that swim around with a float.
+    strays: Vec<(Stray, Way)>,
+    /// How far beside its way such a float was last seen, and since when it
+    /// drifts back.
+    slips: HashMap<u32, ((f32, f32), f64)>,
+    /// What the star whale answers, and when its stars begin to fall.
+    answers: Vec<(AnswerView, f64)>,
     /// The seat the player walks to, and where to look from there.
     sit_after: Option<((i32, i32), Dir)>,
     /// The toy the player walks to, by its owner, and the seat there.
     use_after: Option<(u32, Option<u8>)>,
     /// The pup the player walks to, and what to ask it for.
     ask_after: Option<(u32, u8)>,
-    /// The player walks to the door.
-    door_after: bool,
+    /// The player walks to a door, and what is behind it.
+    door_after: Option<Behind>,
+    harbour: Harbour,
+    /// The ear of the sleeper that the player walks to.
+    scratch_after: Option<usize>,
+    sleeper: sleeper::Sleeper,
     /// What this pup asked for, and what others ask it for.
     offers: BTreeMap<(u32, u32), u8>,
     deeds: Vec<Deed>,
@@ -192,8 +290,10 @@ pub struct App {
     mark: Option<((i32, i32), f64)>,
     sent: Motion,
     sent_at: f64,
-    bite: Option<u32>,
+    bite: Option<Bite>,
     reeling: Option<Reeling>,
+    /// News that would break the still water after the last hit, until when.
+    breath: Option<(f64, Vec<ServerMsg>)>,
     /// When the last bite was over. The next clicks are still meant for it.
     ended: f64,
     /// When a cast was sent that the server has not answered yet.
@@ -220,6 +320,17 @@ pub struct App {
     pub coins: u32,
     fish_art: HashMap<u16, Canvas>,
     out: VecDeque<OutMsg>,
+}
+
+/// What a pup shows of itself, as fields of an event.
+fn about(p: &Profile) -> String {
+    format!(
+        "\"byname\":{},\"smells\":{},\"says\":{},\"shows\":{}",
+        p.byname,
+        json(&byname::text(byname::SMELLS, p.smell)),
+        json(&p.says),
+        list(&p.shows, |s| format!("[{},{},{}]", s.species, s.best_mm, s.shiny)),
+    )
 }
 
 /// A JSON string with quotes.
@@ -249,6 +360,7 @@ impl App {
     pub fn new(width: i32, height: i32, unix_ms: u64) -> Self {
         let scene = Scene::new(width, height);
         let camera = LAKE;
+        let harbour = Harbour::new(&scene.place.map);
         App {
             scene,
             now: 0.0,
@@ -259,20 +371,30 @@ impl App {
             me: None,
             who: None,
             visit: None,
+            inside: None,
+            trader_size: (0, 0),
             passage: None,
             leaving: None,
             clouds: 0.0,
             arrived: false,
             building: Building::default(),
+            fleet: boats::Fleet::default(),
             raining: false,
             rain: 0.0,
             keys: 0,
             path: Vec::new(),
             cast_after: None,
+            chase: None,
+            strays: Vec::new(),
+            slips: HashMap::new(),
+            answers: Vec::new(),
             sit_after: None,
             use_after: None,
             ask_after: None,
-            door_after: false,
+            door_after: None,
+            harbour,
+            scratch_after: None,
+            sleeper: sleeper::Sleeper::default(),
             offers: BTreeMap::new(),
             deeds: Vec::new(),
             holds: BTreeMap::new(),
@@ -284,6 +406,7 @@ impl App {
             sent_at: 0.0,
             bite: None,
             reeling: None,
+            breath: None,
             ended: f64::MIN,
             casting: f64::MIN,
             alone: false,
@@ -353,6 +476,19 @@ impl App {
         self.tell_server(ClientMsg::SetVoice(voice));
     }
 
+    /// Puts a byname under the name, or none.
+    pub fn wear(&mut self, row: u8) {
+        self.tell_server(ClientMsg::Wear(row));
+    }
+
+    pub fn set_says(&mut self, text: &str) {
+        self.tell_server(ClientMsg::Says(text.into()));
+    }
+
+    pub fn show_fish(&mut self, species: Vec<u16>) {
+        self.tell_server(ClientMsg::Show(species));
+    }
+
     pub fn my_look(&self) -> Look {
         self.mine().map_or_else(Look::default, |a| a.player.look)
     }
@@ -373,8 +509,20 @@ impl App {
         rules::minute_of_day(self.server_ms()) as f32
     }
 
-    /// How warm the place is, how near the fire and how near the star whale.
-    pub fn surroundings(&self) -> [f32; 3] {
+    /// The parts of the day whose fish bite now: at the float of the player, if
+    /// there is one, which may lie in the pool of the star whale.
+    pub fn hours(&self) -> u8 {
+        let float = self.mine().and_then(|a| a.player.bobber);
+        let under = float.is_some_and(|(x, y)| self.scene.place.map.in_pool(self.server_ms(), x as i32, y as i32));
+        rules::awake(self.time(), under)
+    }
+
+    fn time(&self) -> u8 {
+        rules::time_mask(rules::minute_of_day(self.server_ms()))
+    }
+
+    /// What `Scene::surroundings` says about where the player is.
+    pub fn surroundings(&self) -> [f32; 5] {
         let at = self.mine().map_or(self.scene.place.map.spawn, |a| (a.x as i32, a.y as i32));
         self.scene.surroundings(at, self.server_ms())
     }
@@ -402,35 +550,74 @@ impl App {
             self.resume = a.player.bobber.map(|bobber| (a.player.who, at, bobber));
         }
         self.me = None;
+        self.sleeper = sleeper::Sleeper::default();
         self.passage = None;
         self.actors.clear();
         self.toys.clear();
+        self.strays.clear();
+        self.fleet.clear();
+        self.answers.clear();
         self.bite = None;
         self.reeling = None;
+        self.breath = None;
         self.stop_plans();
     }
 
     fn stop_plans(&mut self) {
         self.path.clear();
         self.cast_after = None;
+        self.chase = None;
         self.sit_after = None;
         self.use_after = None;
         self.ask_after = None;
-        self.door_after = false;
+        self.door_after = None;
+        self.harbour.stop();
+        self.fleet.stop();
+        self.scratch_after = None;
+        self.end_scratch();
     }
 
     pub fn on_server(&mut self, frame: &[u8], now: f64) {
         self.now = now;
+        self.breathe_out();
         let Some(msg) = ServerMsg::decode(frame) else { return };
+        // What became of the fish stays a secret, and the rest goes on.
+        let mine = |id: u32| Some(id) == self.me;
+        let tells = match &msg {
+            ServerMsg::Hooked { id, .. } | ServerMsg::Caught { id, .. } | ServerMsg::Earned { id, .. } | ServerMsg::Profile { id, .. } => mine(*id),
+            ServerMsg::BiteOver { .. } | ServerMsg::Coins(_) | ServerMsg::Notice(_) | ServerMsg::Strays(_) => true,
+            _ => false,
+        };
+        // In another place it would come too late.
+        if matches!(msg, ServerMsg::Place { .. })
+            && let Some((until, _)) = &mut self.breath
+        {
+            *until = now;
+            self.breathe_out();
+        }
+        if let Some((_, held)) = self.breath.as_mut().filter(|_| tells) {
+            return held.push(msg);
+        }
+        self.hear(msg);
+    }
+
+    fn hear(&mut self, msg: ServerMsg) {
         if let Some(msg) = self.hold_back(msg) {
             self.on_message(msg);
+        }
+    }
+
+    /// Hears what came while the water was still, once that is over.
+    fn breathe_out(&mut self) {
+        if let Some((_, held)) = self.breath.take_if(|(until, _)| self.now >= *until) {
+            held.into_iter().for_each(|msg| self.hear(msg));
         }
     }
 
     fn on_message(&mut self, msg: ServerMsg) {
         let now = self.now;
         match msg {
-            ServerMsg::Welcome { id, code, server_ms, raining, coins, owned, log } => {
+            ServerMsg::Welcome { id, code, server_ms, raining, coins, owned, log, bynames } => {
                 self.disconnected();
                 self.leave_lobby();
                 self.who = None;
@@ -441,10 +628,11 @@ impl App {
                 self.owned = owned.iter().copied().collect();
                 self.log = log.iter().map(|e| (e.species, *e)).collect();
                 let fields = format!(
-                    "\"id\":{id},\"code\":{},\"coins\":{coins},\"raining\":{raining},\"owned\":{},\"log\":{}",
+                    "\"id\":{id},\"code\":{},\"coins\":{coins},\"raining\":{raining},\"owned\":{},\"log\":{},\"bynames\":{}",
                     json(&code),
                     list(&owned, |(slot, row)| format!("[{slot},{row}]")),
                     list(&log, |e| format!("[{},{},{},{}]", e.species, e.count, e.best_mm, e.shinies)),
+                    list(&bynames, |it| format!("[{},{},{}]", it.row, it.ms, json(&it.friend))),
                 );
                 self.event("welcome", &fields);
             }
@@ -473,7 +661,9 @@ impl App {
                     (a.x, a.y) = (motion.x as f32, motion.y as f32);
                 }
             }
+            ServerMsg::Bell => self.on_bell(),
             ServerMsg::Bobber { id, at } => {
+                self.unhook(id, true);
                 if let Some(a) = self.actors.get_mut(&id) {
                     a.player.bobber = at;
                     a.cast_at = now;
@@ -487,12 +677,53 @@ impl App {
                     self.event("line", &format!("\"out\":{}", at.is_some()));
                 }
             }
-            ServerMsg::Bite { seed, at_least } => {
-                self.bite = Some(seed);
-                self.sound(if at_least >= fish::Rarity::Rare as u8 { "rarebite" } else { "bite" });
-                self.event("bite", &format!("\"least\":{}", at_least.min(4)));
+            ServerMsg::Bite { seed, rarity, shadow, stray } => {
+                let rarity = rarity.min(4);
+                self.bite = Some(Bite { seed, rarity, tired: stray.map(|s| s.1) });
+                if let Some(me) = self.me {
+                    self.hook(me, rarity, shadow);
+                }
+                self.sound(if rarity >= fish::Rarity::Rare as u8 { "rarebite" } else { "bite" });
+                let whose = stray.and_then(|(who, _)| self.strays.iter().find(|s| s.0.who == who));
+                let whose = whose.map_or(String::new(), |(s, _)| format!(",\"whose\":{},\"name\":{}", s.who, json(&s.name)));
+                self.event("bite", &format!("\"rarity\":{rarity}{whose}"));
+            }
+            ServerMsg::Hooked { id, fish: Some((rarity, shadow)) } => {
+                let rarity = rarity.min(4);
+                if Some(id) != self.me {
+                    return self.hook(id, rarity, shadow);
+                }
+                // The bite itself was told already.
+                let Some(r) = self.reeling.as_mut().filter(|r| r.still.is_some()) else { return };
+                r.reel.pulls_again(rarity);
+                r.still = None;
+                // Counted from the tap, as the server does, however long the news
+                // were on their way.
+                r.swing_from = r.last.map_or(now, |(_, at)| at + CALM_MS as f64) + DIVE_MS as f64;
+                self.hook(id, rarity, shadow);
+                self.sound(if rarity >= fish::Rarity::Rare as u8 { "deepdive" } else { "dive" });
+                self.event("pulls", &format!("\"rarity\":{rarity}"));
+            }
+            ServerMsg::Strays(strays) => self.on_strays(strays),
+            ServerMsg::Sleeper(nap) => self.on_nap(nap),
+            ServerMsg::Home { who, by, size_mm, shiny, entry: e } => {
+                self.log.insert(e.species, e);
+                let fields = format!(
+                    "\"who\":{who},\"by\":{},\"species\":{},\"size\":{size_mm},\"shiny\":{shiny},\"first\":{},\"entry\":[{},{},{},{}]",
+                    json(&by), e.species, e.count == 1, e.species, e.count, e.best_mm, e.shinies,
+                );
+                self.event("home", &fields);
+                self.tell_server(ClientMsg::Heard);
+            }
+            ServerMsg::Hooked { id, fish: None } => {
+                if Some(id) != self.me {
+                    self.unhook(id, true);
+                }
             }
             ServerMsg::BiteOver { alone } => {
+                if let Some(me) = self.me {
+                    self.unhook(me, true);
+                }
                 if self.bite.take().is_some() | self.reeling.take().is_some() {
                     self.ended = now;
                 }
@@ -537,6 +768,21 @@ impl App {
                 self.event("offerover", &format!("\"from\":{from},\"to\":{to}"));
             }
             ServerMsg::Together { a, b, deed, at } => self.on_together(a, b, deed, at),
+            ServerMsg::Earned { id, what } => {
+                let last = self.actors.get(&id).and_then(|a| a.player.profile.smell);
+                let text = byname::text(what.row, last);
+                let fields = format!(
+                    "\"id\":{id},\"row\":{},\"ms\":{},\"friend\":{},\"text\":{}",
+                    what.row, what.ms, json(&what.friend), json(&text),
+                );
+                self.event("earned", &fields);
+            }
+            ServerMsg::Profile { id, profile } => {
+                self.event("profile", &format!("\"id\":{id},{}", about(&profile)));
+                if let Some(a) = self.actors.get_mut(&id) {
+                    a.player.profile = profile;
+                }
+            }
             ServerMsg::Place { owner, name, title, build, isle } => self.enter(owner, name, title, build, &isle),
             ServerMsg::Built { by, edit } => self.on_built(by, edit),
             ServerMsg::NotBuilt(why) => self.on_not_built(&why),
@@ -570,6 +816,9 @@ impl App {
                     a.player.motion = motion;
                 }
             }
+            ServerMsg::Boats(boats) => self.on_boats(boats),
+            ServerMsg::Ashore { id, at } => self.on_ashore(id, at),
+            ServerMsg::RowBack(boat) => self.on_row_back(boat),
             ServerMsg::Toy(placed) => self.on_toy(placed),
             ServerMsg::ToyGone(owner) => {
                 self.toys.remove(&owner);
@@ -580,12 +829,14 @@ impl App {
 
     fn on_player(&mut self, p: Player) {
         let me = Some(p.id) == self.me;
+        let (id, new) = (p.id, !self.actors.contains_key(&p.id));
         let fields = format!(
-            "\"id\":{},\"who\":{},\"name\":{},\"me\":{me},\"voice\":{}",
+            "\"id\":{},\"who\":{},\"name\":{},\"me\":{me},\"voice\":{},{}",
             p.id,
             p.who,
             json(&p.name),
             list(p.voice.to_bytes(), |n| n.to_string()),
+            about(&p.profile),
         );
         if let Some(a) = self.actors.get_mut(&p.id) {
             if a.player.look != p.look {
@@ -594,6 +845,7 @@ impl App {
             a.player.name = p.name;
             a.player.look = p.look;
             a.player.voice = p.voice;
+            a.player.profile = p.profile;
         } else {
             if me {
                 self.who = Some(p.who);
@@ -613,7 +865,7 @@ impl App {
             // Whoever is already fishing threw the line out long ago.
             let cast_at = self.now - 60_000.0;
             let dir = p.motion.dir;
-            let actor = Actor { x, y, speed: 0.0, dir, art: HashMap::new(), emote: None, prize: None, cast_at, talks: 0.0, player: p };
+            let actor = Actor { x, y, speed: 0.0, dir, art: HashMap::new(), emote: None, prize: None, cast_at, talks: 0.0, hook: None, fled: None, player: p };
             let (id, who, at) = (actor.player.id, actor.player.who, (actor.player.motion.x, actor.player.motion.y));
             self.actors.insert(id, actor);
             // The line goes out again where it was before the connection broke.
@@ -622,19 +874,194 @@ impl App {
             }
         }
         self.event("player", &fields);
+        if new && !me {
+            self.newcomer(id);
+        }
+    }
+
+    /// Something is on the line of a pup, or takes it from another fish.
+    fn hook(&mut self, id: u32, rarity: u8, shadow: u8) {
+        let (since, time) = (self.now, self.time());
+        // A longer one drives the other away.
+        let before = self.actors.get(&id).and_then(|a| a.hook.as_ref()).map(|h| h.shadow);
+        self.unhook(id, before.is_some_and(|before| before < shadow));
+        if let Some(a) = self.actors.get_mut(&id) {
+            a.hook = Some(Hook { rarity, shadow, since, pulled: before.is_some(), hits: 0, time });
+        }
+    }
+
+    /// Nothing is on the line any more. `flees` if the fish is seen swimming off.
+    fn unhook(&mut self, id: u32, flees: bool) {
+        let since = self.now;
+        let Some(a) = self.actors.get_mut(&id) else { return };
+        let Some(hook) = a.hook.take() else { return };
+        if let Some((x, y)) = a.player.bobber.filter(|_| flees) {
+            let (dx, dy) = (x as f32 - a.x, y as f32 - a.y);
+            let far = dx.hypot(dy).max(1.0);
+            let from = self.scene.tug((a.x as i32, a.y as i32), (x as i32, y as i32), &hook.view(since));
+            // With a float in its lip it is drawn there, and not twice.
+            let stray = self.strays.iter().find(|(s, _)| s.held == Some(id));
+            if let Some((s, _)) = stray {
+                let (fx, fy) = beside(from.float, s, hook.view(since).age);
+                self.slips.insert(s.who, ((fx - s.run.at.0 as f32, fy - s.run.at.1 as f32), since));
+            }
+            let shadow = if stray.is_some() { 0 } else { hook.shadow };
+            a.fled = Some(Fled { shadow, since, from, away: (dx / far, dy / far) });
+        }
+    }
+
+    fn on_strays(&mut self, strays: Vec<Stray>) {
+        let gone: Vec<_> = self.strays.iter().filter_map(|(s, _)| Some((s.who, s.held?))).collect();
+        for (who, id) in gone {
+            if strays.iter().all(|s| s.who != who || s.held.is_none()) {
+                self.unhook(id, true);
+            }
+        }
+        let before = std::mem::take(&mut self.strays);
+        self.strays = strays.into_iter().map(|s| (Way::new(s.run, s.who), s)).map(|(way, s)| (s, way)).collect();
+        let now = self.server_ms();
+        for (s, _) in self.strays.clone().iter().filter(|(s, _)| s.run.dash && now < s.run.since + 1_500) {
+            let old = before.iter().find(|(old, _)| old.who == s.who);
+            if old.is_some_and(|(old, _)| old.run == s.run) {
+                continue;
+            }
+            // The fish that somebody fought with swims on with the float, and is not
+            // seen twice.
+            let id = self.actors.iter().find(|(_, a)| a.player.who == s.who).map(|(id, _)| *id);
+            if let Some(id) = id.filter(|_| old.is_none_or(|(old, _)| old.held.is_none())) {
+                self.unhook(id, true);
+                if let Some(fled) = self.actors.get_mut(&id).and_then(|a| a.fled.as_mut()) {
+                    fled.shadow = 0;
+                }
+            }
+            if self.far_from(s.run.at.0 as f32, s.run.at.1 as f32) < 300.0 {
+                self.sound("breaks");
+            }
+        }
+        let who = self.mine().map(|a| a.player.who);
+        let out = self.strays.iter().any(|(s, _)| Some(s.who) == who);
+        self.event("float", &format!("\"out\":{out}"));
+    }
+
+    /// What is seen of a fish that swims around.
+    fn stray_view(&self, (s, way): &(Stray, Way), now: u64) -> StrayView {
+        let spot = way.at(now);
+        let mut view = StrayView {
+            at: (spot.x, spot.y),
+            heading: spot.heading,
+            swims: spot.swims && s.held.is_none(),
+            color: s.color,
+            rarity: s.rarity,
+            shadow: s.shadow,
+            wake: Vec::new(),
+        };
+        if let Some(id) = s.held {
+            view.at = (s.run.at.0 as f32, s.run.at.1 as f32);
+            // Once it bites it is drawn on the line, with the float beside the other.
+            let Some(a) = self.actors.get(&id) else { return view };
+            if let (Some(hook), Some((x, y))) = (&a.hook, a.player.bobber) {
+                let tug = self.scene.tug((a.x as i32, a.y as i32), (x as i32, y as i32), &hook.view(self.now));
+                view.at = beside(tug.float, s, hook.view(self.now).age);
+                view.shadow = 0;
+                return view;
+            }
+        }
+        if let Some(((dx, dy), since)) = self.slips.get(&s.who) {
+            let left = 1.0 - smooth(((self.now - since) as f32 / SLIPS_MS).min(1.0));
+            view.at = (view.at.0 + dx * left, view.at.1 + dy * left);
+        }
+        if s.held.is_some() {
+            return view;
+        }
+        // After a dash the wake shows for a while where it went.
+        let run = s.run;
+        if run.dash && now < run.since + DASH_MS + WAKE_MS {
+            let from = run.since.max(now.saturating_sub(WAKE_MS));
+            for t in (from..now.min(run.since + DASH_MS)).step_by(35) {
+                let p = way.at(t);
+                view.wake.push((p.x, p.y, p.heading, (now - t) as f32 / WAKE_MS as f32));
+            }
+        } else {
+            // What it left while it rested is no wake.
+            let ago = (now.saturating_sub(7_000).max(run.since)..now).step_by(500).map(|t| (t, way.at(t)));
+            for (t, p) in ago.filter(|(_, p)| p.swims) {
+                view.wake.push((p.x, p.y, p.heading, 0.35 + (now - t) as f32 / 7_000.0 * 0.65));
+            }
+        }
+        view
+    }
+
+    /// The float that swims around here, if nobody has it on the line.
+    fn stray_at(&self, (x, y): (i32, i32)) -> Option<u32> {
+        if !self.scene.place.map.tile_at(x, y).is_water() {
+            return None;
+        }
+        let now = self.server_ms();
+        let near = |(s, way): &&(Stray, Way)| {
+            let spot = way.at(now);
+            let fish = (spot.x + spot.heading.0 * (s.shadow + 5) as f32, spot.y + spot.heading.1 * (s.shadow + 5) as f32);
+            let close = |p: (f32, f32), far: f32| (p.0 - x as f32).hypot(p.1 - y as f32) < far;
+            s.held.is_none() && (close((spot.x, spot.y), 13.0) || close(fish, s.shadow as f32 + 3.0))
+        };
+        self.strays.iter().find(near).map(|(s, _)| s.who)
+    }
+
+    /// Where to cast for a float, seen from a place where a pup stands: right
+    /// beside it, `later` from now.
+    fn beside_stray(&self, who: u32, from: (i32, i32), later: u64) -> Option<(i32, i32)> {
+        let (_, way) = self.strays.iter().find(|(s, _)| s.who == who)?;
+        let spot = way.at(self.server_ms() + later);
+        let (dx, dy) = (from.0 as f32 - spot.x, from.1 as f32 - spot.y);
+        let far = dx.hypot(dy).max(1.0);
+        Some(((spot.x + dx / far * 9.0) as i32, (spot.y + dy / far * 9.0) as i32))
+    }
+
+    fn cast_for_stray(&mut self, from: (i32, i32), who: u32, clicked: (i32, i32)) {
+        let Some(to) = self.beside_stray(who, from, 0) else { return };
+        // What the line reaches does not make the pup walk.
+        for to in [to, clicked] {
+            if self.scene.place.map.cast_zone(from, to).is_some() {
+                return self.cast(to);
+            }
+        }
+        // It swims on while the pup walks.
+        let walk = ((to.0 - from.0) as f32).hypot((to.1 - from.1) as f32) * 1.3 / WALK_SPEED as f32 * 1000.0;
+        let Some(to) = self.beside_stray(who, from, walk as u64) else { return };
+        self.walk_to(from, |p| {
+            let (dx, dy) = (p.0 - to.0, p.1 - to.1);
+            dx * dx + dy * dy < (CAST_RANGE - 20).pow(2)
+        });
+        if self.path.is_empty() {
+            return self.notice("The line does not reach that far from any shore.");
+        }
+        self.cast_after = Some(to);
+        self.chase = Some(who);
+        self.straighten(from);
     }
 
     fn on_caught(&mut self, id: u32, species: u16, size_mm: u16, shiny: bool) {
         let now = self.now;
         let rarity = fish::get(species).map_or(fish::Rarity::Common, |s| s.rarity);
         let secret = Some(id) == self.me && rarity >= fish::Rarity::Epic;
+        let (time, since) = self.actors.get(&id).and_then(|a| a.hook.as_ref()).map(|h| (h.time, h.since)).unzip();
+        self.unhook(id, false);
+        self.whale_answers(id, rarity as u8, now - since.unwrap_or(now));
         if let Some(a) = self.actors.get_mut(&id) {
             a.prize = Some((species, if secret { now + SECRET_MS } else { now }));
             a.cast_at = now + RECAST_MS;
+            a.player.profile.smell = Some(species);
         }
+        let smells = json(&byname::text(byname::SMELLS, Some(species)));
         let mut fields =
-            format!("\"id\":{id},\"species\":{species},\"size\":{size_mm},\"shiny\":{shiny}");
+            format!("\"id\":{id},\"species\":{species},\"size\":{size_mm},\"shiny\":{shiny},\"smells\":{smells}");
         if Some(id) == self.me {
+            // A fish of the other half of the day, which the whale has woken.
+            let time = time.unwrap_or(self.time());
+            let times = fish::get(species).map_or(0, |s| s.times);
+            let other = times & rules::awake(time, true);
+            if times & time == 0 && other != 0 {
+                let _ = write!(fields, ",\"hour\":{}", other.ilog2());
+            }
             self.bite = None;
             self.reeling = None;
             self.ended = now;
@@ -661,6 +1088,26 @@ impl App {
             });
         }
         self.event("caught", &fields);
+    }
+
+    /// Somebody has landed a fish after a fight of so many milliseconds. In the
+    /// pool of the star whale it answers with a call, and a few stars fall to the
+    /// float.
+    fn whale_answers(&mut self, id: u32, rarity: u8, fight: f64) {
+        let now = self.server_ms();
+        let Some((x, y)) = self.actors.get(&id).and_then(|a| a.player.bobber) else { return };
+        let to = (x as i32, y as i32);
+        let bit = now.saturating_sub((fight as u64).max(FIGHT_MS));
+        let map = &self.scene.place.map;
+        if map.whale(now).is_none() || ![now, bit].iter().any(|t| map.in_pool(*t, to.0, to.1)) {
+            return;
+        }
+        let secret = Some(id) == self.me && rarity >= fish::Rarity::Epic as u8;
+        let late = if secret { ANSWERS_LATE_MS } else { ANSWERS_MS };
+        self.answers.retain(|(_, since)| self.now < since + ANSWER_MS);
+        self.answers.push((AnswerView { to, rarity, age: 0.0 }, self.now + late));
+        let [_, _, near, _, side] = self.surroundings();
+        self.event("whale", &format!("\"rarity\":{rarity},\"late\":{},\"near\":{near:.2},\"side\":{side:.2}", late / 1000.0));
     }
 
     // --- input -------------------------------------------------------------
@@ -713,34 +1160,53 @@ impl App {
             return;
         }
         if let Some(r) = &mut self.reeling {
-            let t_ms = (self.now - r.swing_from).max(0.0) as u32;
+            // Still water, or the float is under.
+            if r.still.is_some() || self.now < r.swing_from {
+                return;
+            }
+            let t_ms = (self.now - r.swing_from) as u32;
             // Compare exactly what the server will see.
             let t_ms = t_ms.min(u16::MAX as u32);
-            let step = r.reel.tap(t_ms);
+            let at = r.reel.swing().marker(t_ms);
+            let (tap, step) = r.reel.tap(t_ms);
             r.swing_from = self.now;
-            r.last = Some((matches!(step, Step::Hit | Step::Landed(_)), self.now));
-            self.tell_server(ClientMsg::Tap { t_ms: t_ms as u16 });
+            r.last = Some((tap, self.now));
             match step {
-                Step::Hit => self.sound("hit"),
-                Step::Miss => self.sound("miss"),
-                Step::Landed(_) => {
-                    self.reeling = None;
-                    self.ended = self.now;
+                Step::On => {}
+                Step::Done(_) => {
+                    r.still = Some(at);
+                    // Nothing is rarer than a legendary one.
+                    if !r.reel.pulled && r.reel.rarity < 4 {
+                        self.breath = Some((self.now + CALM_MS as f64, Vec::new()));
+                    }
                 }
                 Step::Lost => {
                     self.reeling = None;
                     self.ended = self.now;
-                    self.sound("miss");
                 }
             }
-        } else if let Some(seed) = self.bite.take() {
-            self.reeling = Some(Reeling { reel: Reel::new(seed), swing_from: self.now, last: None });
+            if tap != Tap::Miss
+                && let Some(hook) = self.me.and_then(|id| self.actors.get_mut(&id)).and_then(|a| a.hook.as_mut())
+            {
+                hook.hits += 1;
+            }
+            self.tell_server(ClientMsg::Tap { t_ms: t_ms as u16 });
+            self.sound(match tap {
+                Tap::Gold => "gold",
+                Tap::Green => "hit",
+                Tap::Miss => "miss",
+            });
+        } else if let Some(Bite { seed, rarity, tired }) = self.bite.take() {
+            let reel = tired.map_or_else(|| Reel::new(seed, rarity), |tired| Reel::again(seed, rarity, tired));
+            self.reeling = Some(Reeling { reel, swing_from: self.now, last: None, still: None });
             self.tell_server(ClientMsg::StartReel);
             self.sound("reel");
             self.alone = false;
             self.event("reel", "");
         } else if self.mine().is_some_and(|a| a.player.bobber.is_none()) {
-            self.cast_ahead();
+            if !self.go_in() {
+                self.cast_ahead();
+            }
         } else if self.alone {
             // Fishing along again.
             self.alone = false;
@@ -765,7 +1231,7 @@ impl App {
     }
 
     pub fn toggle_sit(&mut self) {
-        if self.passage.is_some() {
+        if self.passage.is_some() || self.in_boat() {
             return;
         }
         self.stop_plans();
@@ -785,6 +1251,9 @@ impl App {
         }
         if self.playing() {
             return self.notice("There is no water here. Stand up from the board first.");
+        }
+        if self.in_boat() {
+            return self.notice("There is no free water around the boat.");
         }
         if self.building.is_on() {
             return self.notice("There is no water here. Finish building to walk to the shore.");
@@ -832,6 +1301,7 @@ impl App {
         }
         self.casting = self.now;
         self.again = None;
+        self.hold_water();
         let Some(a) = self.mine_mut() else { return };
         let (dx, dy) = (to.0 as f32 - a.x, to.1 as f32 - a.y);
         a.player.motion.dir = facing(dx, dy);
@@ -861,7 +1331,7 @@ impl App {
                 return self.event("pup", &format!("\"id\":{id}"));
             }
         }
-        if self.too_soon() {
+        if self.too_soon() || self.scratches_on(to) {
             return;
         }
         self.stop_plans();
@@ -869,11 +1339,26 @@ impl App {
             return self.event("pup", &format!("\"id\":{id}"));
         }
         self.again = None;
+        if self.in_boat() {
+            return self.click_afloat(from, to);
+        }
+        if self.click_boats(from, to) {
+            return;
+        }
         if let Some(owner) = self.toy_at(to) {
             return self.use_toy(owner);
         }
+        if let Some((way, to)) = self.in_room_at(to) {
+            return self.go_in_room(from, way, to);
+        }
         if let Some(door) = self.door_at(to) {
             return self.go_to_door(from, door);
+        }
+        if let Some(ear) = self.ear_at(to) {
+            return self.go_to_ear(from, ear);
+        }
+        if let Some(who) = self.stray_at(to) {
+            return self.cast_for_stray(from, who, to);
         }
         if self.scene.place.map.cast_zone(from, to).is_some() {
             self.cast(to);
@@ -906,6 +1391,9 @@ impl App {
 
     /// Whether a pup can walk from `a` straight to `b`, with a pixel to spare.
     fn clear_way(&self, a: (i32, i32), b: (i32, i32)) -> bool {
+        if self.in_boat() {
+            return self.clear_water(a, b);
+        }
         let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).max(1);
         (1..=steps).all(|n| {
             let (x, y) = (a.0 + (b.0 - a.0) * n / steps, a.1 + (b.1 - a.1) * n / steps);
@@ -934,8 +1422,9 @@ impl App {
     }
 
     /// What a click at a point of the screen would do: 0 nothing, 1 walk,
-    /// 2 cast, 3 sit down, 4 use a toy or the door, 5 meet a pup. While
-    /// building it is 4 over a thing that the hand can pick, else 0.
+    /// 2 cast, 3 sit down, 4 use a toy or a door, 5 meet a pup, 6 scratch the
+    /// sleeper. While building it is 4 over a thing that the hand can pick,
+    /// else 0.
     pub fn pointing(&mut self, sx: f32, sy: f32) -> u32 {
         let to = self.world_at((sx, sy));
         if self.mine().is_none() {
@@ -944,11 +1433,17 @@ impl App {
             if self.can_pick(to) { 4 } else { 0 }
         } else if self.pup_at(to).is_some() {
             5
+        } else if let Some(what) = self.pointing_boats(to) {
+            what
         } else if let Some(owner) = self.toy_at(to) {
             // The page asks before a walk ends a game.
             if self.playing() && self.walks_to_toy(owner) { 1 } else { 4 }
+        } else if let Some((way, _)) = self.in_room_at(to) {
+            if way == Behind::Trader { 5 } else { 4 }
         } else if self.door_at(to).is_some() {
             if self.playing() { 1 } else { 4 }
+        } else if self.ear_at(to).is_some() && !(self.caged() && self.sleeper_far()) {
+            if self.playing() { 1 } else { 6 }
         } else if self.free_seat(to).is_some() {
             3
         } else if self.scene.place.map.tile_at(to.0, to.1).is_water() {
@@ -964,6 +1459,9 @@ impl App {
         if self.caged() {
             return self.rattle();
         }
+        if self.in_boat() {
+            return self.find_water_way(done);
+        }
         let mut path = std::mem::take(&mut self.path);
         self.find_way(from, done, &mut path);
         self.path = path;
@@ -971,7 +1469,7 @@ impl App {
 
     /// Writes the way backwards: its end is the next point.
     fn find_way(&self, from: (i32, i32), done: impl Fn((i32, i32)) -> bool, path: &mut Vec<(i32, i32)>) {
-        let (gw, gh) = (W * TILE / GRID, H * TILE / GRID);
+        let (gw, gh) = self.scene.place.grid();
         let middle = |i: i32| (i % gw * GRID + GRID / 2, i / gw * GRID + GRID / 2);
         let start = from.1 / GRID * gw + from.0 / GRID;
         let mut came = vec![-1; (gw * gh) as usize];
@@ -1134,17 +1632,20 @@ impl App {
             let seat = self.seat_of(a).filter(|_| part.is_none()).map_or(0, |s| s.0);
             Some(art_hold::End { x: a.x as i32 + shift.0, y: a.y as i32, lift: shift.1 + seat, sits, dir })
         };
-        // The bars stand before the bed or the tub that the pup is in.
-        let front = |id: u32| self.actors.get(&id).and_then(|a| self.seat_of(a)).map_or(0, |s| s.1 + 1);
+        // All of it is before the sleeper whose ear a pup is at, and the bars
+        // stand before the bed or the tub that it is in.
+        let perch = |id: u32| self.actors.get(&id).and_then(|a| self.perch_of(a)).unwrap_or(0);
+        let front = |id: u32| self.actors.get(&id).and_then(|a| self.seat_of(a)).map_or(perch(id), |s| s.1) + 1;
         let held = self.holds.iter().filter_map(|(id, h)| {
             let age = (self.now - h.since?) as i32;
             let shake = Some(*id) == self.me && self.now - self.rattled < 260.0;
+            let front = if h.kind == CAGE { front(*id) } else { perch(*id).max(perch(h.by)) + 1 };
             let by = end(h.by).zip(self.look_of(h.by).map(|look| art_hold::tint(&look)));
-            Some(HoldView { cage: h.kind == CAGE, held: end(*id)?, by, front: front(*id), age, gone: 0, shake })
+            Some(HoldView { cage: h.kind == CAGE, held: end(*id)?, by, front, back: perch(*id) - 1, age, gone: 0, shake })
         });
         let gone = self.lifted.iter().map(|&((x, y), since)| {
             let held = art_hold::End { x, y, lift: 0, sits: false, dir: Dir::Down };
-            HoldView { cage: true, held, by: None, front: 0, age: i32::MAX, gone: (self.now - since) as i32 + 1, shake: false }
+            HoldView { cage: true, held, by: None, front: 0, back: 0, age: i32::MAX, gone: (self.now - since) as i32 + 1, shake: false }
         });
         held.chain(gone).collect()
     }
@@ -1272,7 +1773,9 @@ impl App {
 
     /// The part a pup plays right now, and the row it stands on for that.
     fn part_of(&self, id: u32) -> Option<(deeds::Part, i32)> {
-        let d = self.deeds.iter().find(|d| d.since.is_some() && (d.a == id || d.b == id))?;
+        let Some(d) = self.deeds.iter().find(|d| d.since.is_some() && (d.a == id || d.b == id)) else {
+            return self.scratch_part(id);
+        };
         let (a, b) = (self.actors.get(&d.a)?, self.actors.get(&d.b)?);
         let side = |a: &'_ Actor| (a.x.round() as i32, a.player.motion.pose == Pose::Sit);
         // Whoever is in a cage does not come closer.
@@ -1401,6 +1904,9 @@ impl App {
     }
 
     pub fn put_toy(&mut self, kind: u8) {
+        if self.inside.is_some() {
+            return;
+        }
         // The server puts it in front of where it knows the pup to be.
         self.send_motion();
         self.tell_server(ClientMsg::PutToy(kind));
@@ -1468,7 +1974,7 @@ impl App {
     /// Squares of the search whose middle can be reached in a straight line,
     /// the closest first.
     fn squares_around(&self, from: (i32, i32)) -> Vec<(i32, i32)> {
-        let (gw, gh) = (W * TILE / GRID, H * TILE / GRID);
+        let (gw, gh) = self.scene.place.grid();
         let middle = |(x, y): (i32, i32)| (x * GRID + GRID / 2, y * GRID + GRID / 2);
         let far = |c: &(i32, i32)| {
             let m = middle(*c);
@@ -1507,7 +2013,7 @@ impl App {
         // straight, from the first point where nothing is in the way.
         let mut goal = std::mem::take(&mut self.path);
         goal.clear();
-        let (gw, gh) = (W * TILE / GRID, H * TILE / GRID);
+        let (gw, gh) = self.scene.place.grid();
         for y in (to.1 / GRID - 2).max(0)..=(to.1 / GRID + 2).min(gh - 1) {
             for x in (to.0 / GRID - 2).max(0)..=(to.0 / GRID + 2).min(gw - 1) {
                 let p = (x * GRID + GRID / 2, y * GRID + GRID / 2);
@@ -1570,6 +2076,9 @@ impl App {
 
     /// The babble of a pup's message lasts this long; the mouth moves along.
     pub fn talk(&mut self, id: u32, ms: f64) {
+        if id == TRADER {
+            return self.trader_talks(ms);
+        }
         let until = self.now + ms;
         if let Some(a) = self.actors.get_mut(&id) {
             a.talks = until;
@@ -1591,6 +2100,9 @@ impl App {
     // --- every frame ---------------------------------------------------------
 
     fn walk(&mut self, dt: f32) {
+        if self.in_boat() {
+            return self.row(dt);
+        }
         if self.me.is_some_and(|id| self.led(id)) {
             return;
         }
@@ -1653,9 +2165,10 @@ impl App {
             // Try each direction alone, so that the pup slides along obstacles.
             let map = &self.scene.place.map;
             let at = |v: f32| v.round() as i32;
+            let ears = self.scene.place.sleeper;
             let mut free = |from: (f32, f32), to: (f32, f32)| {
                 let (from, to) = ((at(from.0), at(from.1)), (at(to.0), at(to.1)));
-                let lets = leash.is_none_or(|holder| hold::lets(holder, from, to, 0));
+                let lets = leash.is_none_or(|holder| hold::lets(holder, from, to, leash_of(ears, holder, from)));
                 taut |= !lets;
                 lets && map.walkable(to.0, to.1)
             };
@@ -1685,24 +2198,42 @@ impl App {
                 a.player.motion.pose = Pose::Sit;
                 a.player.motion.dir = dir;
             }
-            if let Some(to) = self.cast_after.take() {
-                self.cast(to);
-            }
             if let Some((owner, seat)) = self.use_after.take() {
                 self.arrive_at_toy(owner, seat);
             }
-            if let Some((id, deed)) = self.ask_after.take() {
-                self.meet(id, deed);
+            self.arrived_there();
+            if let Some(way) = self.door_after.take() {
+                self.arrive_at_door(way);
             }
-            if std::mem::take(&mut self.door_after) {
-                self.arrive_at_door();
+            self.arrive_at_boats();
+            if let Some(ear) = self.scratch_after.take() {
+                self.begin_scratch(ear);
             }
+        }
+    }
+
+    /// At the end of a way, on land and on the water: the cast or the question
+    /// that it was for.
+    fn arrived_there(&mut self) {
+        if let Some(to) = self.cast_after.take() {
+            let here = self.mine().map(|a| (a.x as i32, a.y as i32));
+            // If it is late, the line waits where the float was to be.
+            let there = self.chase.take().zip(here).and_then(|(who, here)| {
+                let to = self.beside_stray(who, here, 0)?;
+                self.scene.place.map.cast_zone(here, to).map(|_| to)
+            });
+            self.cast(there.unwrap_or(to));
+        }
+        if let Some((id, deed)) = self.ask_after.take() {
+            self.meet(id, deed);
         }
     }
 
     fn send_motion(&mut self) {
         let Some(motion) = self.mine().map(|a| a.player.motion) else { return };
-        if motion != self.sent {
+        self.send_boat();
+        // In a boat a pup only turns around.
+        if motion != self.sent && !(self.in_boat() && motion.dir == self.sent.dir) {
             self.sent = motion;
             self.sent_at = self.now;
             self.tell_server(ClientMsg::Move(motion));
@@ -1719,6 +2250,9 @@ impl App {
     /// World position of the top left corner of the screen, which may lie
     /// between two pixels.
     pub fn corner(&self) -> (f32, f32) {
+        if self.inside.is_some() {
+            return self.room_corner();
+        }
         self.scene.corner((self.camera.0 + self.ahead.0, self.camera.1 + self.ahead.1))
     }
 
@@ -1729,7 +2263,7 @@ impl App {
     }
 
     /// The camera glides after the player and looks a little ahead to the
-    /// bobber. Without a player it drifts over the lake.
+    /// bobber, or at the head that is scratched. Without a player it drifts over the lake.
     fn follow_pup(&mut self, dt: f32) {
         if self.building.is_on() {
             return self.move_view(dt);
@@ -1741,8 +2275,8 @@ impl App {
             Some(a) => {
                 // Walking ends the fishing, even if the server has not said so yet.
                 let line = a.player.bobber.filter(|_| a.player.motion.pose != Pose::Walk);
-                let ahead = line.map_or((0.0, 0.0), |(x, y)| ((x as f32 - a.x) * 0.4, (y as f32 - a.y) * 0.4));
-                ((a.x, a.y - EYES), ahead)
+                let ahead = line.map_or((0.0, self.harbour.sink()), |(x, y)| ((x as f32 - a.x) * 0.4, (y as f32 - a.y) * 0.4));
+                ((a.x, a.y - EYES), self.head_from(a).unwrap_or(ahead))
             }
             // The connection is lost: the picture stays where it is.
             None if self.sent != Motion::default() => return,
@@ -1765,7 +2299,7 @@ impl App {
     fn follow_others(&mut self, dt: f32) {
         let led = self.tug.is_some() || self.me.is_some_and(|id| self.led(id));
         for (id, a) in &mut self.actors {
-            if Some(*id) == self.me && !led {
+            if (Some(*id) == self.me && !led) || self.fleet.holds(*id) {
                 continue;
             }
             let (dx, dy) = (a.player.motion.x as f32 - a.x, a.player.motion.y as f32 - a.y);
@@ -1791,6 +2325,7 @@ impl App {
     /// at most twice a second.
     pub fn idle(&mut self, now: f64) {
         self.now = now.max(self.now);
+        self.breathe_out();
         self.arrive_unseen();
         if self.passage.is_some() {
             return;
@@ -1805,8 +2340,12 @@ impl App {
         // Back to the water, in steps as long as those of a slow frame.
         for _ in 0..5 {
             self.walk(0.1);
+            self.go_on_with_boats(0.1);
             self.send_motion();
         }
+        self.keep_doors(0.5);
+        self.keep_room();
+        self.go_on_with_scratch();
     }
 
     /// Advances and draws the game.
@@ -1816,6 +2355,7 @@ impl App {
         self.drawn = now;
         let now = now.max(self.now);
         let before = std::mem::replace(&mut self.now, now);
+        self.breathe_out();
         if self.travels(dt) {
             return;
         }
@@ -1824,6 +2364,9 @@ impl App {
         }
         self.walk(dt);
         self.follow_others(dt);
+        self.go_on_with_boats(dt);
+        self.keep_doors(dt);
+        self.keep_room();
         self.roll_balls(dt);
         self.go_on_with_deeds();
         self.go_on_with_holds();
@@ -1831,6 +2374,8 @@ impl App {
         if now - self.sent_at >= SEND_EVERY_MS {
             self.send_motion();
         }
+        self.go_on_with_scratch();
+        self.watch_sleeper();
         let toward = if self.raining { 1.0 } else { 0.0 };
         self.rain += (toward - self.rain).clamp(-dt * 0.25, dt * 0.25);
 
@@ -1892,11 +2437,19 @@ impl App {
             .filter(|((_, a), part)| {
                 self.clouds == 0.0 && (a.x.fract(), a.y.fract()) != (0.0, 0.0) && a.player.bobber.is_none() && part.is_none()
             })
+            .filter(|((id, _), _)| !self.fleet.holds(**id))
             .map(|((id, a), _)| ((a.x - middle.0).hypot(a.y - middle.1) as i32, *id))
             .collect();
         between.sort_unstable();
         between.truncate(WALKERS);
-        let seats: Vec<_> = self.actors.values().map(|a| self.seat_of(a)).collect();
+        // A pup in a boat, on a seat, or at an ear of the sleeper.
+        let seat = |id: u32, a: &Actor| {
+            let perch = || self.perch_of(a).map(|row| (0, row));
+            self.seat_in_boat(id).map(|up| (up, 0)).or_else(|| self.seat_of(a)).or_else(perch)
+        };
+        let seats: Vec<_> = self.actors.iter().map(|(id, a)| (seat(*id, a), self.cup_of(*id, a))).collect();
+        let ids: Vec<u32> = self.actors.keys().copied().collect();
+        let boats = self.boat_views(&ids, middle);
         let pups: Vec<PupView> = self
             .actors
             .iter()
@@ -1904,8 +2457,9 @@ impl App {
             .map(|((id, a), ((key, &exhaling), (part, seat)))| PupView {
                 x: a.x as i32 + part.map_or(0, |p| p.0.shift),
                 y: a.y as i32,
-                front: part.map_or(a.y as i32, |p| p.1).max(seat.map_or(0, |s| s.1)),
-                lift: part.map_or(0, |p| p.0.lift) + seat.map_or(0, |s| s.0),
+                front: part.map_or(a.y as i32, |p| p.1).max(seat.0.map_or(0, |s| s.1)),
+                lift: part.map_or(0, |p| p.0.lift) + seat.0.map_or(0, |s| s.0),
+                cup: seat.1.filter(|_| part.is_none()),
                 caged: self.holds.get(id).is_some_and(|h| h.kind == CAGE && h.since.is_some_and(|since| now >= since)),
                 asks: self.offers.iter().find(|(pair, _)| pair.0 == *id).map(|(_, deed)| *deed),
                 art: &a.art[key],
@@ -1915,8 +2469,20 @@ impl App {
                 line: a.player.bobber.filter(|_| now >= a.cast_at).map(|(x, y)| LineView {
                     age: ((now - a.cast_at) / 1000.0) as f32,
                     bobber: (x as i32, y as i32),
-                    colors: a.player.look.dye(Slot::Rod),
-                    biting: biting && Some(*id) == self.me,
+                    colors: {
+                        let [rod, handle, float] = a.player.look.dye(Slot::Rod);
+                        // Until it is back a cork has to do.
+                        let gone = self.strays.iter().any(|(s, _)| s.who == a.player.who);
+                        [rod, handle, if gone { CORK } else { float }]
+                    },
+                    calls: biting && Some(*id) == self.me,
+                    fish: a.hook.as_ref().map(|h| h.view(now)),
+                }),
+                fled: a.fled.as_ref().map(|f| FledView {
+                    shadow: f.shadow,
+                    age: ((now - f.since) / 1000.0) as f32,
+                    from: f.from,
+                    away: f.away,
                 }),
                 emote: a.emote.filter(|e| now < e.1).map(|e| e.0),
                 prize: a.prize.filter(|p| (0.0..PRIZE_MS).contains(&(now - p.1))).and_then(|(species, since)| {
@@ -1931,7 +2497,7 @@ impl App {
             .chain(self.lobby.pup(now))
             .collect();
         let view = View {
-            corner: (corner.0 as i32, corner.1 as i32),
+            corner: (corner.0.floor() as i32, corner.1.floor() as i32),
             clock: now as u64 as u32 & 0x3FFF_FFFF,
             now_ms: self.sky_ms(),
             minute: self.light(),
@@ -1943,17 +2509,27 @@ impl App {
                 .filter(|m| m.1 < 1.0),
             deeds: self.deeds.iter().filter_map(|d| self.deed_view(d)).collect(),
             holds,
+            strays: self.strays.iter().map(|s| self.stray_view(s, self.server_ms())).collect(),
+            doors: self.door_views(),
+            bell: self.bell_view(),
+            trader: self.trader_view(),
+            answers: self.answers.iter().map(|(a, since)| AnswerView { age: ((now - since) / 1000.0) as f32, ..*a }).collect(),
         };
         let toys = self.toys.values().map(|t| t.view(now)).collect::<Vec<_>>();
+        let nap = self.nap_view();
         self.scene.plan = plan;
+        self.scene.boats = boats;
+        self.scene.keeper = self.keeper_pose();
+        self.scene.nap = nap;
         self.scene.render(&view, &pups, &toys);
         if let Some(r) = &self.reeling {
             draw_reel(&mut self.scene.frame, r, now);
         }
     }
 
-    /// Player ids with the screen position of their feet, in parts of a pixel.
-    pub fn labels(&self) -> Vec<[i32; 3]> {
+    /// Player ids with the screen position of their feet, in parts of a pixel, and
+    /// whether they are walking.
+    pub fn labels(&self) -> Vec<[i32; 4]> {
         if self.clouds > 0.4 {
             return Vec::new();
         }
@@ -1961,9 +2537,10 @@ impl App {
         let (w, h) = (self.scene.frame.w as f32, self.scene.frame.h as f32);
         self.actors
             .iter()
-            .map(|(id, a)| (*id, a.x - corner.0, a.y - corner.1))
+            .map(|(id, a)| (*id, a.x - corner.0, a.y - corner.1, a.player.motion.pose == Pose::Walk))
+            .chain(self.trader_label())
             .filter(|l| (-30.0..w + 30.0).contains(&l.1) && (-10.0..h + 60.0).contains(&l.2))
-            .map(|(id, x, y)| [id as i32, (x * PARTS).round() as i32, (y * PARTS).round() as i32])
+            .map(|(id, x, y, walks)| [id as i32, (x * PARTS).round() as i32, (y * PARTS).round() as i32, walks as i32])
             .collect()
     }
 
@@ -1971,7 +2548,7 @@ impl App {
     /// walkers there are, and where each of them stands on the screen.
     pub fn places(&self) -> Vec<f32> {
         let corner = self.corner();
-        let part = (corner.0.fract(), corner.1.fract());
+        let part = (corner.0.rem_euclid(1.0), corner.1.rem_euclid(1.0));
         let mut all = vec![part.0, part.1, self.scene.walkers.len() as f32];
         for w in &self.scene.walkers {
             all.extend([w.at.0 as f32 + w.part.0 - part.0, w.at.1 as f32 + w.part.1 - part.1]);
@@ -2084,11 +2661,13 @@ fn draw_reel(c: &mut Canvas, r: &Reeling, now: f64) {
     let long = 168.min(c.w - 28);
     let (x, y) = (c.w / 2 - long / 2, reel_top(c.w, c.h));
     let swing = r.reel.swing();
+    let under = now < r.swing_from;
     let at = |bar: u32| (bar as i32 * long) / BAR as i32;
     let flash = r.last.filter(|l| now - l.1 < 180.0).map(|l| l.0);
     let (wood, light, low) = match flash {
-        Some(true) => (0x86C566, 0xC2EB93, 0x4C8A50),
-        Some(false) => (0xEC7867, 0xFFB39B, 0xAC4453),
+        Some(Tap::Gold) => (0xFFD062, 0xFFF0AE, 0xCC8A34),
+        Some(Tap::Green) => (0x86C566, 0xC2EB93, 0x4C8A50),
+        Some(Tap::Miss) => (0xEC7867, 0xFFB39B, 0xAC4453),
         None => (0xD9986E, 0xF4C79A, 0xA8685C),
     };
     c.rect(x - 7, y - 5, long + 14, 22, DARK);
@@ -2108,21 +2687,32 @@ fn draw_reel(c: &mut Canvas, r: &Reeling, now: f64) {
     c.rect(x, y, long, 6, 0x7468BC);
     c.rect(x, y, long, 2, 0x8C80D6);
     for n in 0..14 {
-        let drift = (now / 90.0) as i32 / if n % 2 == 0 { 1 } else { 2 };
+        // Still water holds its breath.
+        let clock = if r.still.is_some() { r.swing_from } else { now };
+        let drift = (clock / 90.0) as i32 / if n % 2 == 0 { 1 } else { 2 };
         c.rect(x + (n * 37 + drift).rem_euclid(long - 6), y + 1 + (n * 5) % 8, 5, 1, 0xA99DEB);
     }
     let (from, to) = (at(swing.centre - swing.half_width), at(swing.centre + swing.half_width));
+    let (gold, gold_to) = (at(swing.centre - swing.half_gold()), at(swing.centre + swing.half_gold()));
+    // Nothing to aim at while the water is still or the float is under.
+    if r.still.is_none() && !under {
     c.rect(x + from - 1, y, to - from + 2, 10, DARK);
     c.rect(x + from, y, to - from, 10, 0x4C8A50);
     c.rect(x + from, y, to - from, 8, 0x86C566);
     c.rect(x + from, y, to - from, 1, 0xC2EB93);
-    let core = (to - from) / 6;
-    c.rect(x + at(swing.centre) - core, y, core * 2, 10, 0xCC8A34);
-    c.rect(x + at(swing.centre) - core, y, core * 2, 8, 0xFFD062);
-    c.rect(x + at(swing.centre) - core, y, core * 2, 1, 0xFFF0AE);
-    let marker = x + at(swing.marker((now - r.swing_from).max(0.0) as u32)).clamp(1, long - 2);
+    c.rect(x + gold, y, gold_to - gold, 10, 0xCC8A34);
+    c.rect(x + gold, y, gold_to - gold, 8, 0xFFD062);
+    c.rect(x + gold, y, gold_to - gold, 1, 0xFFF0AE);
+    }
+    let marker = r.still.unwrap_or_else(|| swing.marker((now - r.swing_from).max(0.0) as u32));
+    let marker = x + at(marker).clamp(1, long - 2);
+    // Something drags it under, and it comes up where the next swing begins.
+    let sunk = if under { (((r.swing_from - now) / DIVE_MS as f64) * 3.0).min(1.0) * 12.0 } else { 0.0 } as i32;
     c.rect(marker - 1, y, 2, 10, DARK);
-    c.stamp(marker - 6, y - 10, &FLOAT, false, |l, _, _| {
+    c.stamp(marker - 6, y - 10 + sunk, &FLOAT, false, |l, _, row| {
+        if y - 10 + sunk + row as i32 >= y + 10 {
+            return None;
+        }
         Some(match l {
             'k' => DARK,
             'r' => 0xEC7867,
@@ -2132,10 +2722,16 @@ fn draw_reel(c: &mut Canvas, r: &Reeling, now: f64) {
             _ => 0xE6C89B,
         })
     });
-    // Hits on the left, misses on the right.
+    // Hits on the left, misses on the right. One more blinks when something
+    // rarer has taken the line.
+    let more = if under && (now / 90.0) as u32 % 2 == 0 { r.reel.hits as i32 } else { -1 };
     let mut pips = |count: u32, of: u32, art: &[&str], from: i32, step: i32, tint: [u32; 3]| {
         for n in 0..of as i32 {
-            let [face, light, low] = if n < count as i32 { tint } else { [0x6B5570, 0x857089, 0x574360] };
+            let [face, light, low] = if n < count as i32 {
+                tint
+            } else if n == more && step > 0 {
+                [0xFFD062, 0xFFF0AE, 0xCC8A34]
+            } else { [0x6B5570, 0x857089, 0x574360] };
             c.stamp(from + n * step, y - 18, art, false, |l, _, _| {
                 Some(match l {
                     'k' => DARK,
@@ -2146,16 +2742,17 @@ fn draw_reel(c: &mut Canvas, r: &Reeling, now: f64) {
             });
         }
     };
-    pips(r.reel.hits, HITS_TO_LAND, &HIT, x - 6, 14, [0x86C566, 0xC2EB93, 0x4C8A50]);
+    pips(r.reel.hits, r.reel.needs(), &HIT, x - 6, 14, [0x86C566, 0xC2EB93, 0x4C8A50]);
     pips(r.reel.misses, MISSES_TO_LOSE, &MISS, x + long - 3, -11, [0xEC7867, 0xFFB39B, 0xAC4453]);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pup_shared::map::Prop;
+    use crate::ground::{WORLD_H, WORLD_W};
+    use pup_shared::map::{Prop, TILE};
 
-    fn joined() -> App {
+    pub(super) fn joined() -> App {
         let mut app = App::new(240, 140, 0);
         let welcome = ServerMsg::Welcome {
             id: 7,
@@ -2165,6 +2762,7 @@ mod tests {
             coins: 3,
             owned: vec![(0, 3)],
             log: vec![],
+            bynames: vec![],
         };
         app.on_server(&welcome.encode(), 0.0);
         let (x, y) = app.scene.place.map.spawn;
@@ -2172,13 +2770,13 @@ mod tests {
         let look = Look::default();
         for (id, name) in [(7, "Rex"), (8, "Bára \"B\"")] {
             let voice = Voice { kind: 1, pitch: 50, speed: 60, melody: 70 };
-            let p = Player { id, who: id, name: name.into(), look, voice, motion, bobber: None };
+            let p = Player { id, who: id, name: name.into(), look, voice, profile: Profile::default(), motion, bobber: None };
             app.on_server(&ServerMsg::Player(p).encode(), 0.0);
         }
         app
     }
 
-    fn drain(app: &mut App) -> (Vec<ClientMsg>, Vec<String>) {
+    pub(super) fn drain(app: &mut App) -> (Vec<ClientMsg>, Vec<String>) {
         let (mut sent, mut events) = (Vec::new(), Vec::new());
         while let Some(out) = app.next_out() {
             match out {
@@ -2195,9 +2793,9 @@ mod tests {
         let (_, events) = drain(&mut app);
         assert_eq!(
             events[0],
-            r#"{"t":"welcome","id":7,"code":"ABCD","coins":3,"raining":false,"owned":[[0,3]],"log":[]}"#
+            r#"{"t":"welcome","id":7,"code":"ABCD","coins":3,"raining":false,"owned":[[0,3]],"log":[],"bynames":[]}"#
         );
-        assert_eq!(events[2], r#"{"t":"player","id":8,"who":8,"name":"Bára \"B\"","me":false,"voice":[1,50,60,70]}"#);
+        assert_eq!(events[2], r#"{"t":"player","id":8,"who":8,"name":"Bára \"B\"","me":false,"voice":[1,50,60,70],"byname":255,"smells":"Smells of Water","says":"","shows":[]}"#);
     }
 
     /// Whoever cannot use keys must never get stuck.
@@ -2206,7 +2804,7 @@ mod tests {
         let mut app = joined();
         let home = app.scene.place.map.spawn;
         // Where one can walk to from the start, seen on every pixel.
-        let (w, h) = (W * TILE, H * TILE);
+        let (w, h) = (app.scene.place.map.w * TILE, app.scene.place.map.h * TILE);
         let mut seen = vec![false; (w * h) as usize];
         let mut stack = vec![home];
         seen[(home.1 * w + home.0) as usize] = true;
@@ -2333,6 +2931,20 @@ mod tests {
     }
 
     #[test]
+    fn everybody_smells_of_the_last_fish() {
+        let mut app = joined();
+        drain(&mut app);
+        app.on_server(&ServerMsg::Caught { id: 8, species: 0, size_mm: 90, shiny: false }.encode(), 1.0);
+        let smells = format!("\"smells\":\"Smells of {}\"", byname::smell(0));
+        let (_, events) = drain(&mut app);
+        assert!(events.iter().any(|e| e.contains("\"t\":\"caught\"") && e.contains(&smells)), "{events:?}");
+        let what = byname::Earned { row: byname::SMELLS, ms: 5, friend: String::new() };
+        app.on_server(&ServerMsg::Earned { id: 8, what }.encode(), 2.0);
+        let (_, events) = drain(&mut app);
+        assert!(events[0].contains(&format!("Smells of {}", byname::smell(0))), "{events:?}");
+    }
+
+    #[test]
     fn others_walk_evenly_when_messages_come_unevenly() {
         let mut app = joined();
         let mut other = Player { id: 9, ..app.mine().unwrap().player.clone() };
@@ -2366,7 +2978,7 @@ mod tests {
         app.frame(16.0);
         drain(&mut app);
         // The deep water off the end of the south dock.
-        let (x, y) = (app.scene.place.map.spawn.0, 640);
+        let (x, y) = (app.scene.place.map.spawn.0, 1216);
         let cam = app.corner();
         app.click(x as f32 - cam.0, y as f32 - cam.1);
         let mut casts = Vec::new();
@@ -2426,13 +3038,13 @@ mod tests {
     /// Next to a stone, where only a narrow way leads to the seat.
     #[test]
     fn a_guest_sits_down_right_at_the_board() {
-        for from in [(990, 1040), (900, 1000), (930, 1075)] {
+        for from in [(974, 1616), (884, 1576), (914, 1651)] {
             let mut app = joined();
             let a = app.mine_mut().unwrap();
             (a.x, a.y) = (from.0 as f32, from.1 as f32);
             app.frame(16.0);
             let state = State::new(pup_shared::toys::CHESS).unwrap();
-            let mut board = Placed { owner: 8, x: 941, y: 1037, state };
+            let mut board = Placed { owner: 8, x: 925, y: 1613, state };
             let State::Table(t) = &mut board.state else { panic!() };
             t.seats = [8, 0];
             let seat = board.seat(1);
@@ -2455,7 +3067,7 @@ mod tests {
         let mut now = 0.0;
         let (mut tries, mut stuck) = (0, Vec::new());
         while tries < 150 {
-            let to = (rng.below((W * TILE) as u32) as i32, rng.below((H * TILE) as u32) as i32);
+            let to = (rng.below(WORLD_W as u32) as i32, rng.below(WORLD_H as u32) as i32);
             if !app.scene.place.map.walkable(to.0, to.1) {
                 continue;
             }
@@ -2488,7 +3100,7 @@ mod tests {
     fn a_bite_leads_to_the_minigame() {
         let mut app = joined();
         app.on_server(&ServerMsg::Bobber { id: 7, at: Some((700, 700)) }.encode(), 10.0);
-        app.on_server(&ServerMsg::Bite { seed: 5, at_least: 0 }.encode(), 20.0);
+        app.on_server(&ServerMsg::Bite { seed: 5, rarity: 0, shadow: 6, stray: None }.encode(), 20.0);
         drain(&mut app);
         app.act();
         app.frame(520.0);
@@ -2496,9 +3108,139 @@ mod tests {
         let (sent, _) = drain(&mut app);
         assert_eq!(sent, [ClientMsg::StartReel, ClientMsg::Tap { t_ms: 500 }]);
         app.on_server(&ServerMsg::Caught { id: 7, species: 3, size_mm: 400, shiny: false }.encode(), 600.0);
+        app.frame(520.0 + CALM_MS as f64);
         assert!(app.reeling.is_none());
         let (_, events) = drain(&mut app);
         assert!(events.iter().any(|e| e.contains("\"first\":true")), "{events:?}");
-        app.frame(700.0);
+        app.frame(900.0);
+    }
+
+    /// The fish that wins is the one that swims off with the float, and is not
+    /// seen twice.
+    #[test]
+    fn a_fish_that_wins_takes_the_float_from_the_line() {
+        use pup_shared::drift::Run;
+        let mut app = joined();
+        let line = Some((752, 1210));
+        app.on_server(&ServerMsg::Bobber { id: 8, at: line }.encode(), 0.0);
+        app.on_server(&ServerMsg::Hooked { id: 8, fish: Some((4, 20)) }.encode(), 100.0);
+        app.frame(900.0);
+        assert!(app.actors[&8].hook.is_some());
+        let run = Run { at: (752, 1210), since: app.server_ms(), dash: true };
+        let stray = Stray { who: 8, name: "Bára".into(), color: 0xFF0000, rarity: 4, shadow: 20, run, held: None };
+        app.on_server(&ServerMsg::Strays(vec![stray]).encode(), 1000.0);
+        let a = &app.actors[&8];
+        assert!(a.hook.is_none() && a.fled.as_ref().is_some_and(|f| f.shadow == 0));
+        app.frame(4000.0);
+        let view = app.stray_view(&app.strays[0], app.server_ms());
+        assert!(view.swims && view.shadow == 20 && view.wake.len() > 50);
+        // On an isle there are none.
+        app.enter(8, "Bára".into(), String::new(), false, &pup_shared::isle::Isle::new(0).to_bytes());
+        assert!(app.strays.is_empty());
+    }
+
+    /// A click on a float that swims around casts right beside it, wherever it is
+    /// once the pup is there.
+    #[test]
+    fn clicking_a_lost_float_goes_after_it() {
+        use pup_shared::drift::Run;
+        let mut app = joined();
+        // It is somewhere on its way, far from the spawn.
+        let run = Run { at: (960, 1312), since: 0, dash: false };
+        let stray = Stray { who: 8, name: "Bára".into(), color: 0xFF0000, rarity: 4, shadow: 20, run, held: None };
+        app.on_server(&ServerMsg::Strays(vec![stray]).encode(), 0.0);
+        let mut now = 16.0;
+        app.frame(now);
+        let spot = app.strays[0].1.at(app.server_ms());
+        app.look_at(spot.x, spot.y);
+        let cam = app.corner();
+        app.click(spot.x - cam.0, spot.y - cam.1);
+        assert_eq!(app.chase, Some(8));
+        drain(&mut app);
+        let cast = loop {
+            now += 16.0;
+            app.frame(now);
+            assert!(now < 120_000.0, "it never cast");
+            if let Some(ClientMsg::Cast { x, y }) = drain(&mut app).0.iter().find(|m| matches!(m, ClientMsg::Cast { .. })) {
+                break (*x as f32, *y as f32);
+            }
+        };
+        let spot = app.strays[0].1.at(app.server_ms());
+        assert!((spot.x - cast.0).hypot(spot.y - cast.1) < 20.0, "{cast:?} is not beside {spot:?}");
+        // While its own float is gone the pup has a cork, and the bite says whose
+        // fish it is.
+        drain(&mut app);
+        app.on_server(&ServerMsg::Bite { seed: 5, rarity: 4, shadow: 20, stray: Some((8, 1)) }.encode(), now);
+        assert!(drain(&mut app).1.iter().any(|e| e.contains(r#""whose":8,"name":"Bára""#)));
+        app.act();
+        assert_eq!(app.reeling.as_ref().unwrap().reel.swing().half_width, 140);
+    }
+
+    /// After the last hit the water is still, also when the answer came at once,
+    /// and then something rarer may take the line.
+    #[test]
+    fn it_pulls_again() {
+        let gold = |reel: &Reel| {
+            let swing = reel.swing();
+            (0..swing.period_ms).min_by_key(|&t| swing.marker(t).abs_diff(swing.centre)).unwrap() as f64
+        };
+        let mut app = joined();
+        app.on_server(&ServerMsg::Bobber { id: 7, at: Some((700, 700)) }.encode(), 10.0);
+        app.on_server(&ServerMsg::Bite { seed: 5, rarity: 0, shadow: 6, stray: None }.encode(), 20.0);
+        app.act();
+        let mut mine = Reel::new(5, 0);
+        let hit = 20.0 + gold(&mine);
+        mine.tap(gold(&mine) as u32);
+        app.frame(hit);
+        app.act();
+        drain(&mut app);
+        app.on_server(&ServerMsg::Hooked { id: 7, fish: Some((1, 9)) }.encode(), hit + 40.0);
+        assert!(!drain(&mut app).1.iter().any(|e| e.contains("pulls")), "too early");
+        // What is not about the fish does not wait.
+        app.on_server(&ServerMsg::Refused("Elsewhere".into()).encode(), hit + 50.0);
+        assert!(drain(&mut app).1.iter().any(|e| e.contains("refused")));
+        app.frame(hit + CALM_MS as f64 + 1.0);
+        assert!(drain(&mut app).1.iter().any(|e| e.contains("pulls")));
+        // No tap counts while the float is under.
+        app.act();
+        app.frame(hit + 600.0);
+        app.act();
+        assert_eq!(drain(&mut app).0, []);
+        mine.pulls_again(1);
+        let up = app.reeling.as_ref().unwrap().swing_from;
+        assert_eq!(up, hit + (CALM_MS + DIVE_MS) as f64);
+        app.frame(up + gold(&mine));
+        app.act();
+        assert_eq!(drain(&mut app).0, [ClientMsg::Tap { t_ms: gold(&mine) as u16 }]);
+        // It cannot pull a third time, so nothing waits any more.
+        app.on_server(&ServerMsg::Caught { id: 7, species: 3, size_mm: 400, shiny: false }.encode(), up + gold(&mine) + 30.0);
+        assert!(app.reeling.is_none() && app.mine().unwrap().hook.is_none());
+    }
+
+    #[test]
+    fn a_catch_under_the_whale_has_an_answer() {
+        use pup_shared::whale;
+        use fish::time::{DAY, DUSK, NIGHT};
+        let (x, y) = whale::waters()[0];
+        // At noon or a little later.
+        let noon = (1_800_000_000_000u64..).step_by(1000).find(|t| rules::minute_of_day(*t) == 720).unwrap();
+        let over = (noon..).step_by(100).find(|t| whale::over(*t, x, y)).unwrap();
+        let mut app = joined();
+        app.clock = (over, 0.0);
+        assert_eq!(app.hours(), DAY);
+        app.on_server(&ServerMsg::Bobber { id: 7, at: Some((x as u16, y as u16)) }.encode(), 10.0);
+        assert_eq!(app.hours(), DUSK | NIGHT);
+        let of = |awake: u8, asleep: u8| fish::species_of(0).iter().position(|s| s.times & awake != 0 && s.times & asleep == 0).unwrap() as u16;
+        let mut catch = |species: u16| {
+            app.on_server(&ServerMsg::Bite { seed: 5, rarity: 0, shadow: 6, stray: None }.encode(), 20.0);
+            drain(&mut app);
+            app.on_server(&ServerMsg::Caught { id: 7, species, size_mm: 400, shiny: false }.encode(), 30.0);
+            drain(&mut app).1.concat()
+        };
+        let events = catch(of(NIGHT, DAY));
+        assert!(events.contains("\"hour\":3") && events.contains("\"t\":\"whale\""), "{events}");
+        // One that is awake at noon is nothing special.
+        assert!(!catch(of(DAY, 0)).contains("\"hour\""));
+        assert_eq!(app.answers.len(), 2);
     }
 }

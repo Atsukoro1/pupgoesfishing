@@ -4,14 +4,26 @@
 //! Pups are at the lake or on an isle. They only see and hear who is in the
 //! same place.
 
+mod boats;
+mod bynames;
+mod harbour;
 mod hold;
 mod isles;
+#[cfg(test)]
+mod mixed;
+mod rooms;
+mod shoal;
+mod sleeper;
+mod strays;
 mod together;
 mod toys;
 mod travel;
 
+pub use strays::Stray;
+
 use crate::db::{Account, Db};
 use axum::body::Bytes;
+use pup_shared::byname::{self, Earned};
 use pup_shared::isle::{ISLE_SLOT, ITEMS, LAND_SLOT, LEVELS};
 use pup_shared::look::{self, Look, SLOTS};
 use pup_shared::map::hash;
@@ -19,9 +31,10 @@ use pup_shared::proto::{
     self, ClientMsg, LogEntry, MAX_CHAT_CHARS, MAX_NAME_CHARS, Motion, Player, ServerMsg,
     clean_text,
 };
-use pup_shared::reel::{BITE_WINDOW_MS, Reel, Step, TAP_TIMEOUT_MS, TAP_TOLERANCE_MS};
+use pup_shared::reel::{BITE_WINDOW_MS, CALM_MS, DIVE_MS, Reel, Step, TAP_TIMEOUT_MS, TAP_TOLERANCE_MS};
 use pup_shared::rng::Rng;
-use pup_shared::rules::{self, ACTIVE_BITE_SECS, Conditions, IDLE_BITE_SECS};
+use pup_shared::room::of_place;
+use pup_shared::rules::{self, ACTIVE_BITE_SECS, Catch, Conditions, IDLE_BITE_SECS};
 use pup_shared::toys::{TOY_SLOT, TOYS};
 use pup_shared::voice::Voice;
 use std::collections::{HashMap, HashSet};
@@ -64,11 +77,39 @@ impl Bucket {
 
 /// A line in the water.
 struct Line {
+    place: u32,
     at: (u16, u16),
     zone: u8,
     state: LineState,
     /// Bites in a row that nobody answered.
     missed: u32,
+    /// Whose float the fish has that took the line, see `strays`.
+    stray: Option<u32>,
+    /// The pool of the star whale is over the float. From the bite on this stays
+    /// as it is, however long the fight is.
+    under: bool,
+    /// The pup fishes alone, and another one has set off its line in this pool.
+    shared: bool,
+    /// Since when the float is in the water.
+    wet: u64,
+}
+
+impl Line {
+    fn new(place: u32, at: (u16, u16), zone: u8, state: LineState, now: u64) -> Self {
+        Line { place, at, zone, state, missed: 0, stray: None, under: false, shared: false, wet: now + FLIGHT_MS }
+    }
+}
+
+/// How long a float flies until it is in the water.
+const FLIGHT_MS: u64 = 420;
+
+/// Everybody near sees what hangs on a line from this rarity on.
+const SEEN_FROM: u8 = 2;
+
+/// Who landed a fish. `flawless` means with nothing but gold.
+enum By {
+    Player { flawless: bool },
+    Pup,
 }
 
 /// After so many missed bites the player is thought to be away.
@@ -79,14 +120,16 @@ enum LineState {
     /// are landed by the pup alone; after a fresh cast an ignored bite is
     /// lost, or recasting all the time would beat waiting.
     Waiting { until: u64, idle: bool },
-    /// `luck` decides how rare the fish is, see `rules::at_least`.
-    Bite { seed: u32, luck: u32, until: u64, idle: bool },
-    Reeling { reel: Reel, luck: u32, swing_from: u64 },
+    /// `catch` is what hangs on the line, and `luck` decides whether something
+    /// rarer takes it after a good reel, see `rules::rarity_of`.
+    Bite { seed: u32, catch: Catch, luck: u32, until: u64, idle: bool },
+    /// `swing_from` may lie ahead, while the float is under.
+    Reeling { reel: Reel, seed: u32, catch: Catch, luck: u32, swing_from: u64 },
 }
 
 /// What a pup hears about a fish that is gone.
-fn got_away(luck: u32) -> &'static str {
-    match rules::at_least(luck) {
+fn got_away(rarity: u8) -> &'static str {
+    match rarity {
         4 => "A legendary fish got away!",
         3 => "An epic fish got away!",
         2 => "A rare fish got away!",
@@ -107,9 +150,19 @@ struct Session {
     coins: u32,
     owned: HashSet<(u8, u8)>,
     log: HashMap<u16, LogEntry>,
-    /// The lake, or the `who` of the pup whose isle it is.
+    /// The bynames it has earned, and the one it wears. `None` until the first.
+    bynames: HashSet<u8>,
+    byname: Option<u8>,
+    /// The species that was caught last.
+    smell: Option<u16>,
+    says: String,
+    /// The fish chosen for others to see.
+    shows: Vec<u16>,
+    notes: bynames::Notes,
+    /// The lake, the `who` of the pup whose isle it is, or the inside of a
+    /// shop.
     place: u32,
-    /// Where the pup left the lake, while it is on an isle.
+    /// Where the pup left the lake, while it is on an isle or in a shop.
     lake: Option<(u16, u16)>,
     motion: Motion,
     moved: bool,
@@ -123,6 +176,7 @@ struct Session {
     edits: Bucket,
     /// Changes of the light on an isle.
     lights: Bucket,
+    scratches: Bucket,
 }
 
 impl Session {
@@ -138,6 +192,7 @@ impl Session {
             name: self.name.clone(),
             look: self.look,
             voice: self.voice,
+            profile: self.profile(),
             motion: self.motion,
             bobber: self.line.as_ref().map(|l| l.at),
         }
@@ -161,8 +216,17 @@ pub struct Game {
     /// When an owner's news reached a pup: the owner, the pup, and whether it
     /// was an invitation or about a key.
     told: HashMap<(u32, u32, isles::About), u64>,
+    /// Fish that got away with a float.
+    strays: strays::Strays,
     /// Who is on a leash or in a cage.
     holds: HashMap<u32, hold::Hold>,
+    /// Boats on the lake of the harbour, by the pup that rows.
+    boats: HashMap<u32, boats::Afloat>,
+    /// When somebody last rang the bell of the harbour.
+    rung: u64,
+    sleeper: sleeper::Sleeper,
+    /// What was going on with pups that left just now, and when they did.
+    notes: HashMap<i64, (bynames::Notes, u64)>,
     next_id: u32,
     raining: bool,
     /// Players whose connection cannot keep up; removed on the next tick.
@@ -182,7 +246,12 @@ fn saved(what: &str, result: rusqlite::Result<()>) {
 
 impl Game {
     pub fn new(db: Db, seed: u64, now: u64) -> Self {
-        Game {
+        let strays = db.load_strays().unwrap_or_else(|e| {
+            eprintln!("could not read the floats: {e}");
+            Vec::new()
+        });
+        let mut game = Game {
+            strays: strays::Strays::new(strays),
             places: isles::Places::new(),
             db,
             rng: Rng::new(seed),
@@ -193,10 +262,16 @@ impl Game {
             invites: HashMap::new(),
             told: HashMap::new(),
             holds: HashMap::new(),
+            boats: HashMap::new(),
+            rung: 0,
+            sleeper: sleeper::Sleeper::default(),
+            notes: HashMap::new(),
             next_id: 1,
             raining: is_raining(now),
             lagging: Vec::new(),
-        }
+        };
+        game.fill_lake(now);
+        game
     }
 
     pub fn online(&self) -> usize {
@@ -309,6 +384,12 @@ impl Game {
             coins: account.coins,
             owned: account.owned.iter().copied().collect(),
             log: account.log.iter().map(|e| (e.species, *e)).collect(),
+            bynames: account.bynames.iter().map(|it| it.row).collect(),
+            byname: account.byname,
+            smell: account.smell,
+            says: account.says,
+            shows: account.shows,
+            notes: self.recall_notes(account.id, now),
             place,
             lake: account.at,
             motion: Motion { x, y, ..Motion::default() },
@@ -323,8 +404,14 @@ impl Game {
             steps: Bucket::new(proto::WALK_SPEED as f32 * 12.0, proto::WALK_SPEED as f32 * 1.3, now),
             edits: Bucket::new(40.0, 15.0, now),
             lights: Bucket::new(5.0, 1.0, now),
+            scratches: Bucket::new(4.0, 3.5, now),
         };
         self.players.insert(id, session);
+        let mut bynames = account.bynames;
+        let before: HashSet<u8> = bynames.iter().map(|it| it.row).collect();
+        self.earn_from_book(id);
+        let old = self.players[&id].bynames.difference(&before);
+        bynames.extend(old.map(|row| Earned { row: *row, ms: 0, friend: String::new() }));
         let welcome = ServerMsg::Welcome {
             id,
             code,
@@ -333,9 +420,13 @@ impl Game {
             coins: account.coins,
             owned: account.owned,
             log: account.log,
+            bynames,
         };
+        saved("a visit", self.db.seen(account.id, now));
         self.send(id, &welcome);
         self.arrive(id);
+        self.float_comes(who, now);
+        self.hear_of_home(id);
         if account.stay.is_some() && place == LAKE {
             self.notice(id, "The isle where you were is not open to you now, so you are back at the lake.");
         }
@@ -343,12 +434,15 @@ impl Game {
     }
 
     pub fn leave(&mut self, id: u32, now: u64) {
+        self.ashore(id);
         if let Some(s) = self.players.remove(&id) {
             self.forget_holds(id, s.place);
             self.forget_offers(id);
             self.rise(id);
             self.pack_toy(id);
             self.save_place(&s, now);
+            self.float_stays(s.who(), now);
+            self.remember_notes(s.account, s.notes, now);
             self.tell(s.place, &ServerMsg::Left(id));
             self.close_home(s.place, now);
             self.close_home(s.who(), now);
@@ -382,6 +476,13 @@ impl Game {
                 | ClientMsg::UseToy { .. }
                 | ClientMsg::Offer { .. }
                 | ClientMsg::Answer { .. }
+                | ClientMsg::Rent
+                | ClientMsg::Ashore
+                | ClientMsg::Wear(_)
+                | ClientMsg::Heard
+                | ClientMsg::Ring
+                | ClientMsg::Says(_)
+                | ClientMsg::Show(_)
         );
         if limited && !s.actions.take(1.0, now) {
             return;
@@ -403,7 +504,12 @@ impl Game {
             ClientMsg::Hello { .. } => {}
             ClientMsg::Move(m) => self.on_move(id, m, now),
             ClientMsg::Cast { x, y } => self.on_cast(id, (x, y), now),
-            ClientMsg::PullIn => self.pull_in(id),
+            ClientMsg::PullIn => {
+                if self.players.get(&id).is_some_and(|s| s.line.is_some()) {
+                    self.is_back(id, now);
+                }
+                self.pull_in(id);
+            }
             ClientMsg::StartReel => self.on_start_reel(id, now),
             ClientMsg::Tap { t_ms } => self.on_tap(id, t_ms, now),
             ClientMsg::Chat(text) => self.on_chat(id, &text, now),
@@ -413,7 +519,7 @@ impl Game {
             ClientMsg::Emote(_) => {}
             ClientMsg::Buy { slot, row } => self.on_buy(id, slot, row, now),
             ClientMsg::SetLook(look) => self.on_set_look(id, look),
-            ClientMsg::Rename(name) => self.on_rename(id, &name),
+            ClientMsg::Rename(name) => self.on_rename(id, &name, now),
             ClientMsg::SetVoice(voice) => self.on_set_voice(id, voice),
             ClientMsg::PutToy(kind) => self.on_put_toy(id, kind),
             ClientMsg::PackToy => self.pack_toy(id),
@@ -428,10 +534,22 @@ impl Game {
             ClientMsg::NewLink => self.on_new_link(id, now),
             ClientMsg::AskIsles => self.tell_isles(id, now),
             ClientMsg::Free(held) => self.on_free(id, held),
+            ClientMsg::Wear(row) => self.on_wear(id, row),
+            ClientMsg::Heard => self.on_heard(id),
+            ClientMsg::Ring => self.on_ring(id, now),
+            ClientMsg::Says(text) => self.on_says(id, &text),
+            ClientMsg::Show(fish) => self.on_show(id, fish),
+            ClientMsg::Rent => self.on_rent(id),
+            ClientMsg::Row { x, y, heading, rows } => self.on_row(id, (x, y), heading, rows, now),
+            ClientMsg::Ashore => self.ashore(id),
+            ClientMsg::Scratch { ear } => self.on_scratch(id, ear as usize, now),
         }
     }
 
     fn on_move(&mut self, id: u32, to: Motion, now: u64) {
+        if self.boat_of(id).is_some() {
+            return self.turns(id, to);
+        }
         let Some(from) = self.players.get(&id).map(|s| s.motion) else { return };
         if (to.x, to.y) != (from.x, from.y) {
             if self.caged(id) {
@@ -456,6 +574,7 @@ impl Game {
             }
             s.motion = to;
             s.moved = true;
+            self.stepped(id, now);
             self.pull_in(id);
             self.walked(id, to);
         } else if to != from {
@@ -465,19 +584,38 @@ impl Game {
     }
 
     fn on_cast(&mut self, id: u32, at: (u16, u16), now: u64) {
-        let Some(s) = self.players.get_mut(&id) else { return };
+        let Some(s) = self.players.get_mut(&id).filter(|s| of_place(s.place).is_none()) else { return };
         let from = (s.motion.x as i32, s.motion.y as i32);
         let Some(zone) = self.places.map(s.place).cast_zone(from, (at.0 as i32, at.1 as i32)) else {
             return self.notice(id, "The line does not reach the water there.");
         };
-        let until = now + secs(&mut self.rng, ACTIVE_BITE_SECS);
+        // A second click beside the same float does not shake the fish off.
+        if let Some(Line { at: there, stray: Some(_), state: LineState::Waiting { .. }, .. }) = s.line
+            && (there.0 as f32 - at.0 as f32).hypot(there.1 as f32 - at.1 as f32) < strays::HOOKS
+        {
+            return self.send(id, &ServerMsg::Bobber { id, at: Some(there) });
+        }
+        let riches = self.places.map(s.place).riches(at.0 as i32, at.1 as i32);
+        let until = now + secs(&mut self.rng, rules::waits_in(riches, ACTIVE_BITE_SECS));
+        // A browser casts by itself only when there is no line.
+        let back = matches!(s.line, Some(Line { state: LineState::Waiting { idle: true, .. } | LineState::Bite { idle: true, .. }, .. }));
         // Casting again while waiting does not start the wait again.
-        let until = match &s.line {
-            Some(Line { state: LineState::Waiting { until: old, idle: false }, .. }) => *old,
-            _ => until,
+        let (until, under) = match &s.line {
+            Some(Line { state: LineState::Waiting { until: old, idle: false }, stray: None, under, .. }) => (*old, *under),
+            _ => (until, false),
         };
-        s.line = Some(Line { at, zone, state: LineState::Waiting { until, idle: false }, missed: 0 });
+        let mut line = Line::new(s.place, at, zone, LineState::Waiting { until, idle: false }, now);
+        // Nor does it shorten the wait again and again under the whale.
+        line.under = under;
+        if !under {
+            line.cast_under(now, &mut self.rng);
+        }
+        s.line = Some(line);
         self.tell_around(id, &ServerMsg::Bobber { id, at: Some(at) });
+        self.led_away(id, false);
+        if back {
+            self.is_back(id, now);
+        }
     }
 
     fn pull_in(&mut self, id: u32) {
@@ -491,8 +629,8 @@ impl Game {
     /// The pup goes, or the water does, whatever hangs on the line.
     fn lose_line(&mut self, id: u32) {
         let line = self.players.get(&id).and_then(|s| s.line.as_ref());
-        if let Some(Line { state: LineState::Reeling { luck, .. }, .. }) = line {
-            let lost = got_away(*luck);
+        if let Some(Line { state: LineState::Reeling { catch, .. }, .. }) = line {
+            let lost = got_away(catch.rarity());
             self.notice(id, lost);
         }
         self.pull_in(id);
@@ -501,15 +639,23 @@ impl Game {
     fn on_start_reel(&mut self, id: u32, now: u64) {
         let Some(s) = self.players.get_mut(&id) else { return };
         match &mut s.line {
-            Some(Line { state, .. }) if matches!(state, LineState::Bite { .. }) => {
-                let LineState::Bite { seed, luck, .. } = *state else { return };
-                *state = LineState::Reeling { reel: Reel::new(seed), luck, swing_from: now };
+            Some(Line { state, stray, .. }) if matches!(state, LineState::Bite { .. }) => {
+                let LineState::Bite { seed, catch, luck, .. } = *state else { return };
+                let reel = match stray.and_then(|who| self.strays.get(who)) {
+                    Some(stray) => Reel::again(seed, catch.rarity(), stray.tired),
+                    None => Reel::new(seed, catch.rarity()),
+                };
+                *state = LineState::Reeling { reel, seed, catch, luck, swing_from: now };
+                self.is_back(id, now);
             }
             // The player is back and wants to fish along.
-            Some(Line { state: state @ LineState::Waiting { idle: true, .. }, missed, .. }) => {
-                *missed = 0;
-                *state = LineState::Waiting { until: now + secs(&mut self.rng, ACTIVE_BITE_SECS), idle: false };
+            Some(line @ Line { state: LineState::Waiting { idle: true, .. }, .. }) => {
+                line.missed = 0;
+                let riches = self.places.map(s.place).riches(line.at.0 as i32, line.at.1 as i32);
+                line.state = LineState::Waiting { until: now + secs(&mut self.rng, rules::waits_in(riches, ACTIVE_BITE_SECS)), idle: false };
+                line.cast_under(now, &mut self.rng);
                 self.send(id, &ServerMsg::BiteOver { alone: false });
+                self.is_back(id, now);
             }
             // Too late: tell the browser to close the minigame.
             _ => self.send(id, &ServerMsg::BiteOver { alone: false }),
@@ -518,63 +664,91 @@ impl Game {
 
     fn on_tap(&mut self, id: u32, t_ms: u16, now: u64) {
         let Some(s) = self.players.get_mut(&id) else { return };
-        let Some(Line { state: LineState::Reeling { reel, luck, swing_from }, .. }) = &mut s.line else {
-            return;
-        };
+        let Some(line) = &mut s.line else { return };
+        let water = waters(&self.places, self.raining, s.place, line, now);
+        let riches = self.places.map(s.place).riches(line.at.0 as i32, line.at.1 as i32);
+        let LineState::Reeling { reel, catch, luck, swing_from, .. } = &mut line.state else { return };
         // The browser says when it tapped, but only within what the server saw.
-        let honest = (now - *swing_from).abs_diff(t_ms as u64) <= TAP_TOLERANCE_MS;
+        let saw = now as i64 - *swing_from as i64;
+        let honest = (saw - t_ms as i64).unsigned_abs() <= TAP_TOLERANCE_MS;
         *swing_from = now;
-        let step = if honest { reel.tap(t_ms as u32) } else { Step::Lost };
-        let lost = got_away(*luck);
-        match step {
-            Step::Hit | Step::Miss => {}
-            Step::Landed(quality) => self.end_bite(id, Some(quality), true, now),
+        let step = if honest { reel.tap(t_ms as u32).1 } else { Step::Lost };
+        let quality = match step {
+            Step::On => return,
+            Step::Done(quality) => quality,
             Step::Lost => {
-                self.notice(id, lost);
-                self.end_bite(id, None, true, now);
+                self.end_bite(id, None, now);
+                if honest {
+                    self.earn(id, byname::LET_IT_WIN, None, now);
+                }
+                return;
+            }
+        };
+        // A good reel may bring something rarer, which takes the line now. Where
+        // nothing so rare bites, the fish stays the one it is.
+        let rarity = rules::rarity_in(riches, *luck, quality);
+        if !reel.pulled && rarity > reel.rarity as usize {
+            let known = |id: u16| s.log.contains_key(&id);
+            let other = rules::roll(&water, rarity, known, &mut self.rng);
+            if let Some(other) = other.filter(|other| other.rarity() > reel.rarity) {
+                *catch = other;
+                reel.pulls_again(other.rarity());
+                *swing_from = now + CALM_MS + DIVE_MS;
+                let msg = ServerMsg::Hooked { id, fish: Some((other.rarity(), other.shadow())) };
+                return if other.rarity() >= SEEN_FROM { self.tell_around(id, &msg) } else { self.send(id, &msg) };
             }
         }
+        let flawless = reel.flawless();
+        self.end_bite(id, Some(By::Player { flawless }), now);
     }
 
-    /// Ends a bite, with a fish if `quality` is given, and waits for the next.
-    /// `answered` tells whether the player did something about it.
-    fn end_bite(&mut self, id: u32, quality: Option<u32>, answered: bool, now: u64) {
+    /// Ends a bite and waits for the next. The fish is landed if somebody did it.
+    fn end_bite(&mut self, id: u32, landed: Option<By>, now: u64) {
         let Some(s) = self.players.get_mut(&id) else { return };
         let Some(line) = &mut s.line else { return };
-        let luck = match line.state {
-            LineState::Bite { luck, .. } | LineState::Reeling { luck, .. } => luck,
-            LineState::Waiting { .. } => 0,
+        // If it gets away, it takes the float of another pup along, or this one's.
+        let stray = line.stray.take();
+        let (on_line, answered, fight) = match &line.state {
+            LineState::Bite { catch, .. } => (*catch, false, None),
+            LineState::Reeling { reel, seed, catch, swing_from, .. } => {
+                let fight = strays::Fight { catch: *catch, seed: *seed, stray, hits: reel.hits, at: line.at };
+                (*catch, now < swing_from + TAP_TIMEOUT_MS, Some(fight))
+            }
+            LineState::Waiting { .. } => return,
         };
         line.missed = if answered { 0 } else { line.missed + 1 };
         let idle = line.missed >= AWAY_AFTER;
-        let wait = secs(&mut self.rng, if idle { IDLE_BITE_SECS } else { ACTIVE_BITE_SECS });
+        let riches = self.places.map(s.place).riches(line.at.0 as i32, line.at.1 as i32);
+        let wait = secs(&mut self.rng, rules::waits_in(riches, if idle { IDLE_BITE_SECS } else { ACTIVE_BITE_SECS }));
         line.state = LineState::Waiting { until: now + wait, idle };
-        let conditions = Conditions {
-            location: 0,
-            zone: line.zone,
-            time: rules::time_mask(rules::minute_of_day(now)),
-            raining: self.raining,
-            home: self.places.map(s.place).home(line.at.0 as i32, line.at.1 as i32),
-        };
-        let known = |id: u16| s.log.contains_key(&id);
-        let catch = quality.and_then(|q| rules::roll(&conditions, q, luck, known, &mut self.rng));
+        let woken = line.under && stray.is_none();
+        let by_hand = matches!(landed, Some(By::Player { .. }));
+        match landed {
+            Some(_) => line.landed(on_line.rarity(), by_hand, now, &mut self.rng),
+            None => line.got_off(now),
+        }
+        let catch = landed.as_ref().map(|_| on_line);
         let Some(catch) = catch else {
+            if idle {
+                self.left_alone(id, now);
+            }
+            if let Some(fight) = fight {
+                let lost = self.breaks_loose(id, fight, now);
+                self.notice(id, lost);
+            }
+            if on_line.rarity() >= SEEN_FROM {
+                self.tell_around(id, &ServerMsg::Hooked { id, fish: None });
+            }
             return self.send(id, &ServerMsg::BiteOver { alone: idle });
         };
+        let before = s.profile();
 
-        let entry = s.log.entry(catch.species).or_insert(LogEntry {
-            species: catch.species,
-            count: 0,
-            best_mm: 0,
-            shinies: 0,
-        });
-        let first = entry.count == 0;
-        entry.count += 1;
-        entry.best_mm = entry.best_mm.max(catch.size_mm);
-        entry.shinies = entry.shinies.saturating_add(catch.shiny as u16);
+        let entry = strays::add_to_book(&mut s.log, &catch);
+        let first = entry.count == 1;
         s.coins = s.coins.saturating_add(rules::reward(&catch, first));
+        s.smell = Some(catch.species);
         let coins = s.coins;
-        saved("a catch", self.db.save_catch(s.account, entry, coins));
+        saved("a catch", self.db.save_catch(s.account, &entry, coins));
         self.tell_around(id, &ServerMsg::Caught {
             id,
             species: catch.species,
@@ -582,6 +756,21 @@ impl Game {
             shiny: catch.shiny,
         });
         self.send(id, &ServerMsg::Coins(coins));
+        let reeled = match landed {
+            Some(By::Player { flawless }) => Some(flawless),
+            _ => None,
+        };
+        self.landed(id, catch.species, reeled, now);
+        if woken && by_hand {
+            self.shoal(id, now);
+        }
+        if let Some(owner) = stray {
+            self.brought_home(id, owner, now);
+        }
+        // Everybody follows the smell by themselves.
+        if before.shows != self.players[&id].profile().shows {
+            self.tell_profile(id);
+        }
     }
 
     fn on_chat(&mut self, id: u32, text: &str, now: u64) {
@@ -593,7 +782,8 @@ impl Game {
         if !s.chats.take(1.0, now) {
             return self.notice(id, "You are writing too fast. Wait a moment.");
         }
-        self.tell_around(id, &ServerMsg::Chat { id, text });
+        self.tell_around(id, &ServerMsg::Chat { id, text: text.clone() });
+        self.said(id, &text, now);
     }
 
     fn on_buy(&mut self, id: u32, slot: u8, row: u8, now: u64) {
@@ -645,14 +835,16 @@ impl Game {
         }
     }
 
-    fn on_rename(&mut self, id: u32, name: &str) {
+    fn on_rename(&mut self, id: u32, name: &str, now: u64) {
         let name = clean_text(name, MAX_NAME_CHARS);
         let Some(s) = self.players.get_mut(&id) else { return };
         if !name.is_empty() {
             s.name = name.clone();
-            if let Some(home) = self.places.isles.get_mut(&s.who()) {
-                home.name = name;
+            let who = s.who();
+            if let Some(home) = self.places.isles.get_mut(&who) {
+                home.name = name.clone();
             }
+            self.rename_float(who, name, now);
             self.profile_changed(id);
         }
     }
@@ -671,11 +863,14 @@ impl Game {
             self.broadcast(&ServerMsg::Weather { raining });
         }
 
+        self.tick_strays(now);
         self.tick_lines(now);
         self.tick_toys();
         self.tick_offers(now);
         self.tick_isles(now);
         self.tick_holds(now);
+        self.tick_boats();
+        self.tick_sleeper(now);
 
         let mut moved: HashMap<u32, Vec<_>> = HashMap::new();
         for (id, s) in self.players.iter_mut().filter(|(_, s)| s.moved) {
@@ -696,16 +891,34 @@ impl Game {
         let mut over = Vec::new();
         for (id, s) in &mut self.players {
             let Some(line) = &mut s.line else { continue };
+            line.watch_whale(now, &mut self.rng);
             match &line.state {
                 LineState::Waiting { until, idle } if now >= *until => {
+                    if let Some((who, other)) = line.stray.and_then(|who| Some((who, self.strays.get(who)?))) {
+                        // It is the same fish, whatever bites here now.
+                        let (seed, catch) = (other.seed, other.catch);
+                        line.state = LineState::Bite { seed, catch, luck: 0, until: now + BITE_WINDOW_MS, idle: false };
+                        bites.push((*id, seed, catch, Some((who, other.tired))));
+                        continue;
+                    }
                     let seed = self.rng.next_u64() as u32;
-                    let luck = self.rng.next_u64() as u32;
-                    let until = now + BITE_WINDOW_MS;
-                    line.state = LineState::Bite { seed, luck, until, idle: *idle };
-                    bites.push((*id, seed, rules::at_least(luck)));
+                    let mut luck = self.rng.next_u64() as u32;
+                    if line.under {
+                        luck = luck.max(self.rng.next_u64() as u32);
+                    }
+                    let idle = *idle;
+                    let water = waters(&self.places, self.raining, s.place, line, now);
+                    let known = |id: u16| s.log.contains_key(&id);
+                    let riches = self.places.map(s.place).riches(line.at.0 as i32, line.at.1 as i32);
+                    let Some(catch) = rules::roll(&water, rules::rarity_in(riches, luck, 0), known, &mut self.rng) else {
+                        line.state = LineState::Waiting { until: now + secs(&mut self.rng, IDLE_BITE_SECS), idle };
+                        continue;
+                    };
+                    line.state = LineState::Bite { seed, catch, luck, until: now + BITE_WINDOW_MS, idle };
+                    bites.push((*id, seed, catch, None));
                 }
                 LineState::Bite { until, idle, .. } if now >= *until => {
-                    over.push((*id, idle.then_some(0)));
+                    over.push((*id, idle.then_some(By::Pup)));
                 }
                 LineState::Reeling { swing_from, .. } if now >= swing_from + TAP_TIMEOUT_MS => {
                     over.push((*id, None));
@@ -713,12 +926,28 @@ impl Game {
                 _ => {}
             }
         }
-        for (id, seed, at_least) in bites {
-            self.send(id, &ServerMsg::Bite { seed, at_least });
+        for (id, seed, catch, stray) in bites {
+            let (rarity, shadow) = (catch.rarity(), catch.shadow());
+            self.send(id, &ServerMsg::Bite { seed, rarity, shadow, stray });
+            if rarity >= SEEN_FROM {
+                self.tell_around(id, &ServerMsg::Hooked { id, fish: Some((rarity, shadow)) });
+            }
         }
-        for (id, quality) in over {
-            self.end_bite(id, quality, false, now);
+        for (id, landed) in over {
+            self.end_bite(id, landed, now);
         }
+    }
+}
+
+/// What can bite on a line now.
+fn waters(places: &isles::Places, raining: bool, place: u32, line: &Line, now: u64) -> Conditions {
+    Conditions {
+        location: 0,
+        zone: line.zone,
+        time: rules::time_mask(rules::minute_of_day(now)),
+        raining,
+        home: places.map(place).home(line.at.0 as i32, line.at.1 as i32),
+        under: line.under,
     }
 }
 
@@ -835,39 +1064,86 @@ mod tests {
         assert_eq!(log.iter().map(|e| e.count).sum::<u32>(), caught);
     }
 
-    /// Ticks until the next bite and returns the time and seed.
-    fn wait_for_bite(g: &mut Game, c: &mut Client, mut now: u64) -> (u64, u32) {
+    /// Ticks until the next bite and returns the time and the reel.
+    fn wait_for_bite(g: &mut Game, c: &mut Client, mut now: u64) -> (u64, Reel) {
         for _ in 0..2_000 {
             now += TICK_MS;
             g.tick(now);
             for m in c.read() {
-                if let ServerMsg::Bite { seed, .. } = m {
-                    return (now, seed);
+                if let ServerMsg::Bite { seed, rarity, .. } = m {
+                    return (now, Reel::new(seed, rarity));
                 }
             }
         }
         panic!("no bite");
     }
 
-    #[test]
-    fn good_reeling_lands_a_fish() {
-        let mut g = game();
-        let mut c = join(&mut g, "", "Rex", T0);
-        go_fishing(&mut g, &mut c, T0);
-        let (mut now, seed) = wait_for_bite(&mut g, &mut c, T0);
+    /// Reels in with nothing but gold, and returns what the player is told and
+    /// what was on the line in the end.
+    fn reel_in(g: &mut Game, c: &mut Client, (mut now, mut mine): (u64, Reel)) -> (u64, Vec<ServerMsg>, Reel) {
         g.handle(c.id, ClientMsg::StartReel, now);
-        let mut mine = Reel::new(seed);
         loop {
             let t_ms = perfect(mine.swing());
             now += t_ms as u64 + 80; // some network delay
             g.handle(c.id, ClientMsg::Tap { t_ms }, now);
-            if let Step::Landed(_) = mine.tap(t_ms as u32) {
-                break;
+            if let Step::Done(quality) = mine.tap(t_ms as u32).1 {
+                assert_eq!(quality, 100);
+                let msgs = c.read();
+                let Some(ServerMsg::Hooked { fish: Some((rarity, _)), .. }) = msgs.first() else { return (now, msgs, mine) };
+                assert!(!mine.pulled && *rarity == mine.rarity + 1, "{msgs:?}");
+                mine.pulls_again(*rarity);
+                now += CALM_MS + DIVE_MS;
             }
         }
-        let msgs = c.read();
-        assert!(matches!(msgs[0], ServerMsg::Caught { .. }), "{msgs:?}");
-        assert!(matches!(msgs[1], ServerMsg::Coins(n) if n > 0), "{msgs:?}");
+    }
+
+    #[test]
+    fn good_reeling_lands_what_was_on_the_line() {
+        let mut g = game();
+        let mut c = join(&mut g, "", "Rex", T0);
+        go_fishing(&mut g, &mut c, T0);
+        let (mut now, mut pulls) = (T0, 0);
+        for _ in 0..60 {
+            let bite = wait_for_bite(&mut g, &mut c, now);
+            let (landed_at, msgs, mine) = reel_in(&mut g, &mut c, bite);
+            now = landed_at;
+            pulls += mine.pulled as u32;
+            let Some(ServerMsg::Caught { species, .. }) = msgs.iter().find(|m| matches!(m, ServerMsg::Caught { .. })) else {
+                panic!("{msgs:?}")
+            };
+            assert_eq!(pup_shared::fish::get(*species).unwrap().rarity as u8, mine.rarity);
+            assert!(msgs.iter().any(|m| matches!(m, ServerMsg::Coins(n) if *n > 0)), "{msgs:?}");
+        }
+        assert!((4..30).contains(&pulls), "{pulls} of 60 pulled again");
+    }
+
+    #[test]
+    fn others_see_what_is_at_least_rare() {
+        let mut g = game();
+        let mut c = join(&mut g, "", "Rex", T0);
+        let mut friend = join(&mut g, "", "Mochi", T0);
+        go_fishing(&mut g, &mut c, T0);
+        friend.read();
+        let (mut now, mut seen) = (T0, 0);
+        for _ in 0..200 {
+            let (bite, mine) = wait_for_bite(&mut g, &mut c, now);
+            let hooked = |msgs: Vec<ServerMsg>| -> Vec<_> {
+                msgs.into_iter().filter_map(|m| if let ServerMsg::Hooked { id, fish } = m { Some((id, fish.map(|f| f.0))) } else { None }).collect()
+            };
+            let rare = mine.rarity >= SEEN_FROM;
+            assert_eq!(hooked(friend.read()), if rare { vec![(c.id, Some(mine.rarity))] } else { vec![] });
+            // Who comes only now sees it too.
+            let mut late = join(&mut g, "", "Bonbon", bite);
+            assert_eq!(hooked(late.read()), if rare { vec![(c.id, Some(mine.rarity))] } else { vec![] });
+            g.leave(late.id, bite);
+            // It gets away.
+            g.handle(c.id, ClientMsg::StartReel, bite);
+            now = bite + 1;
+            g.handle(c.id, ClientMsg::Tap { t_ms: 9_000 }, now);
+            assert_eq!(hooked(friend.read()), if rare { vec![(c.id, None)] } else { vec![] });
+            seen += rare as u32;
+        }
+        assert!(seen > 0);
     }
 
     #[test]

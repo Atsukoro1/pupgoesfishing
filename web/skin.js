@@ -188,27 +188,89 @@ const benchEdge = () => art(80, 8, (box) => {
   for (const [x, w] of [[7, 9], [30, 5], [51, 12], [70, 4]]) box(C.wood, x, 3, w, 1);
 });
 
-/** The book: a leather cover with golden corners around its pages. */
+/** The cover of the book: violet leather with golden corners. Its pages are
+ *  leaves of their own, see `leaf`. */
 const book = () => art(96, 96, (box) => {
-  const cover = rounded(0, 0, 96, 96, 4);
-  for (let y = 0; y < 96; y++) {
-    for (let x = 0; x < 96; x++) {
-      if (!cover(x, y)) continue;
-      const edge = !cover(x - 1, y) || !cover(x + 1, y) || !cover(x, y - 1) || !cover(x, y + 1);
-      box(edge ? C.ink : y === 1 || x === 1 ? C.sky : y > 91 ? "#45397F" : C.skyLo, x, y);
+  const [cover, flat] = [rounded(0, 0, 96, 96, 5), rounded(0, 0, 96, 93, 5)];
+  for (let y = 0; y < 96; y++) for (let x = 0; x < 96; x++) {
+    if (!cover(x, y)) continue;
+    const edge = !cover(x - 1, y) || !cover(x + 1, y) || !cover(x, y - 1) || !cover(x, y + 1);
+    box(edge ? C.ink : !flat(x, y) ? C.skyLo : !flat(x - 2, y) || !flat(x, y - 2) ? "#A99DEB" : C.sky, x, y);
+  }
+  for (const [x, dx] of [[0, 1], [95, -1]]) for (const [y, dy] of [[0, 1], [92, -1]]) {
+    for (let n = 1; n < 11; n++) for (let k = 1; k < 12 - n; k++) {
+      if (flat(x + dx * n, y + dy * k) && flat(x + dx * (n - 1), y + dy * (k - 1))) box(n + k === 11 ? C.woodDark : n + k === 10 || (dy > 0 && k < 3) ? C.sunHi : dy < 0 && k < 2 ? C.sunLo : "#F0B044", x + dx * n, y + dy * k);
     }
   }
-  for (const [x, y, dx, dy] of [[1, 1, 1, 1], [94, 1, -1, 1], [1, 94, 1, -1], [94, 94, -1, -1]]) {
-    for (let n = 0; n < 10; n++) for (let k = 0; k < 10 - n; k++) if (cover(x + dx * n, y + dy * k) && n + k > 1) box(n + k === 9 ? C.ink : n + k > 6 ? C.sunLo : C.sun, x + dx * n, y + dy * k);
+});
+/** Its back, where the cover bends between the pages. */
+const spine = () => art(16, 24, (box) => {
+  box("#7566C2", 0, 0, 16, 24);
+  for (const x of [0, 15]) box(C.skyLo, x, 0, 1, 24);
+  box(C.ink, 0, 0, 16, 1);
+  box(C.sky, 0, 1, 16, 1);
+  box("#45397F", 0, 20, 16, 3);
+  box(C.ink, 0, 23, 16, 1);
+});
+
+/** One of the two open pages with the others under it. It bends down into the
+ *  fold, which is on its right if the leaf is the left one. */
+const leaf = (left) => art(104, 100, (box) => {
+  const [w, h] = [104, 100];
+  const tones = ["#FFFBF0", "#FFF4DF", C.paperMid, "#EACDA6", "#D0A68C", "#A87A7C", "#77506B"];
+  for (let x = 0; x < w; x++) {
+    // How far it is to the fold and to the outer edge.
+    const [d, out] = left ? [w - 1 - x, x] : [x + 1, w - 1 - x];
+    const fall = Math.round(Math.max(0, 1 - d / 26) ** 2 * 5);
+    const [top, end] = [fall, h - 8 + fall];
+    box("rgb(38 23 50 / 45%)", x, end + 1, 1, 2);
+    for (let y = top; y <= end; y++) {
+      const under = end - y;
+      const edge = Math.min(out, under);
+      let color;
+      if (edge === 0) color = "#8A5A62";
+      else if (edge < 6) {
+        // The edges of the other pages, one fine line beside the other.
+        if (out < 6 && y < top + 5 - out) continue;
+        color = edge === 5 ? "#B98A78" : edge % 2 ? C.paperMid : "#D8B48E";
+      } else if (y === top) color = "#FFFDF4";
+      else {
+        const bend = left ? Math.max(0, 1 - d / 30) ** 1.9 * 5.4 : Math.max(0, 1 - d / 17) ** 1.5 * 5;
+        const light = !left && d > 16 && d < 52 ? Math.sin((d - 16) / 36 * Math.PI) * 0.35 : 0;
+        const worn = (Math.max(0, 1 - (out - 6) / 9) + Math.max(0, 1 - (under - 6) / 10)) * 0.55;
+        color = d === 0 ? tones[6] : tone(tones, 1.25 + bend * 0.92 - light + worn, x, y, 0.4);
+      }
+      box(color, x, y);
+    }
   }
-  // Many pages under the open ones.
-  box(C.ink, 6, 5, 84, 85);
-  box(C.paperDark, 7, 6, 82, 83);
-  for (let n = 0; n < 3; n++) { box(C.cap, 7 + n * 2, 6, 1, 82 - n); box(C.cap, 88 - n * 2, 6, 1, 82 - n); }
-  box(C.cap, 9, 86, 78, 1);
-  box(C.cap, 9, 88, 78, 1);
-  box(C.paper, 12, 6, 72, 79);
-  box(C.paperMid, 12, 84, 72, 1);
+});
+
+/** One of several colours, mixed in a pattern close to where two of them meet. */
+function tone(colors, value, x, y, soft) {
+  const n = Math.floor(value);
+  const grain = (DITHER[(y & 3) * 4 + (x & 3)] + 0.5) / 16;
+  return colors[Math.max(0, Math.min(colors.length - 1, n + (value - n > 1 - soft + soft * grain ? 1 : 0)))];
+}
+
+/** Hills and hollows between 0 and 1 that are never the same twice. */
+function hills(x, y) {
+  const at = (i, k) => {
+    const n = Math.imul((i * 374761393 + k * 668265263) ^ ((i * 374761393 + k * 668265263) >>> 13), 1274126177);
+    return ((n ^ (n >>> 16)) >>> 0) / 2 ** 32;
+  };
+  const [i, k] = [Math.floor(x), Math.floor(y)];
+  const [u, v] = [x - i, y - k].map((t) => t * t * (3 - 2 * t));
+  return (at(i, k) * (1 - u) + at(i + 1, k) * u) * (1 - v) + (at(i, k + 1) * (1 - u) + at(i + 1, k + 1) * u) * v;
+}
+
+/** A blot of blue water colour that a fish lies on. */
+const wash = (rx, ry, seed, rough) => art(rx * 2 + 8, ry * 2 + 8, (box) => {
+  const tones = ["#DDEBE4", "#C6E0E2", "#AFD3DE", "#9CC6D8"];
+  for (let y = -ry - 4; y < ry + 4; y++) for (let x = -rx - 4; x < rx + 4; x++) {
+    const far = Math.hypot(x / rx, y / ry) + (hills((x + seed) / 17, y / 11 + seed) - 0.5) * rough;
+    // The colour gathers at the edge while it dries.
+    if (far <= 1) box(far > 0.955 ? tones[2] : tone(tones, 0.55 + y / ry * 0.9 + hills((x + seed) / 22, y / 6 + seed) * 1.5, x + 160, y + 160, 0.25), x + rx + 4, y + ry + 4);
+  }
 });
 
 const ropeTile = () => art(4, 6, (box) => {
@@ -292,13 +354,16 @@ const tag = () => art(28, 14, (box) => {
   box(C.ink, 4, 6, 2, 2);
 });
 
-/** An index tab on the side of the book. */
-const flag = (face, hi, lo) => art(24, 18, (box) => {
-  const inside = rounded(-8, 0, 32, 18, 3);
-  for (let y = 0; y < 18; y++) for (let x = 0; x < 24; x++) {
-    if (!inside(x, y)) continue;
-    const edge = !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1);
-    box(edge ? C.ink : y === 1 ? hi : y > 14 ? lo : x < 2 ? lo : face, x, y);
+/** A cloth ribbon that hangs out of the book, over the edge of its cover. */
+const flag = ({ hi, face, lo, deep, rim }, long) => art(26, long, (box) => {
+  for (let x = 0; x < 26; x++) {
+    const end = long - 1 - Math.floor((13 - Math.abs(x + 0.5 - 13)) * 0.55);
+    for (let y = 0; y <= end; y++) {
+      // Dark under the pages, and bent where the cover ends.
+      let color = y < 6 ? deep : y === 11 || y === 12 ? hi : y > 12 && y < 16 ? lo : face;
+      if (color === face) color = y > end - 2 || x === 24 ? lo : x === 1 || ((x === 3 || x === 22) && y % 3) ? hi : face;
+      box(x === 0 || x === 25 || y === end ? rim : color, x, y);
+    }
   }
 });
 
@@ -316,6 +381,43 @@ const disc = (size, { face, hi, lo, rim = C.ink }, lip = 3) => art(size, size, (
 
 /** Light and dusk fall in few dithered steps, as they do in the game. */
 const DITHER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+/** Mist that curls behind words, so that they can be read over anything: dusk
+ *  in the middle, lilac where it thins out. `wisps` are only the light in it,
+ *  in white: bright threads that wind through it, and small stars. */
+const mist = (wisps) => {
+  const [w, h] = [320, 150];
+  const roll = dice(7);
+  // Waves that bend each other look like smoke.
+  const swirl = (x, y) => {
+    const a = Math.sin(x * 0.031 + Math.sin(y * 0.07 + 1.3) * 1.5) + Math.sin(y * 0.083 - x * 0.019 + 2.1);
+    return (Math.sin(x * 0.055 + a * 1.9) + Math.sin(y * 0.11 + a * 1.4 + x * 0.021)) / 2;
+  };
+  const thick = (x, y) => {
+    const far = Math.min(1, Math.hypot((x - w / 2) / (w / 2 - 6), (y - h / 2) / (h / 2 - 6)));
+    return Math.max(0, Math.min(1, (1 - far) * 2.3 + swirl(x, y) * 0.34 * Math.min(1, far * 1.8)) * Math.min(1, (1 - far) * 5));
+  };
+  return art(w, h, (box, c) => {
+    const picture = c.createImageData(w, h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const grain = (DITHER[(y & 3) * 4 + (x & 3)] + 0.5) / 16;
+      const much = thick(x, y);
+      const step = (v, steps) => Math.floor(Math.max(0, Math.min(1, v)) * steps + grain) / steps;
+      const t = step(much, 7);
+      const color = wisps ? [255, 255, 255] : [[156, 62], [122, 38], [214, 92]].map(([thin, deep]) => thin + (deep - thin) * Math.min(1, t * 1.25));
+      const thread = Math.max(0, 1 - Math.abs(swirl(x * 1.3 + 40, y * 1.3) - 0.1) * 7) * Math.min(1, much * 2.2) * (1 - much * 0.55);
+      picture.data.set([...color, 255 * (wisps ? step(thread, 4) * 0.7 : t * 0.78)], (y * w + x) * 4);
+    }
+    c.putImageData(picture, 0, 0);
+    if (!wisps) return;
+    for (let n = 0; n < 16; n++) {
+      const [turn, far] = [n * 2.4, 0.55 + roll() * 0.35];
+      const [x, y] = [Math.round(w / 2 + Math.cos(turn) * far * w / 2), Math.round(h / 2 + Math.sin(turn) * far * h / 2)];
+      box("#fff", x, y);
+      if (n % 3 === 0) for (const d of [-2, -1, 1, 2]) { box("#ffffffa0", x + d, y); box("#ffffffa0", x, y + d); }
+    }
+  });
+};
 
 /** The moon as it lies in the lake, bent by the waves: no line around it, only
  *  a pale edge that fades into the water. A fish is held against it. */
@@ -400,7 +502,10 @@ const shades = {
 
 function pieces() {
   const all = {
-    board: board(), sign: sign(), plate: plate(), book: book(), rope: ropeTile(), paper: paperTile(), dim: dim(),
+    board: board(), sign: sign(), plate: plate(), book: book(), spine: spine(), rope: ropeTile(), paper: paperTile(), dim: dim(),
+    "leaf-left": leaf(true), "leaf-right": leaf(false), wash: wash(72, 43, 3, 0.12), "wash-mid": wash(48, 26, 3, 0.16), "wash-small": wash(27, 15, 40, 0.26),
+    ribbon: flag({ hi: "#DD8C98", face: "#C26A80", lo: "#9F4F6C", deep: "#7B3A58", rim: "#4A2340" }, 40),
+    "ribbon-on": flag({ hi: "#8FDCCB", face: "#4FB0A6", lo: "#348689", deep: C.tealLo, rim: "#1E3A50" }, 50),
     corners: corners(), float: float(), tag: tag(), planks: bench(), "planks-edge": benchEdge(),
     charm: disc(30, { face: C.cap, hi: "#FFFAEC", lo: C.wood }), "charm-hover": disc(30, { face: "#FFF6D8", hi: "#FFFFFF", lo: C.wood }),
     porthole: disc(30, { face: "#BFD9F2", hi: "#E4F1FB", lo: "#8FA6DA" }, 1),
@@ -416,20 +521,19 @@ function pieces() {
     thumb: piece(10, 20, { r: 2, face: C.wood, hi: C.woodHi, lo: C.woodLo, lip: 2 }),
     shelf: art(40, 12, (box) => { plank(box, 0, 0, 40, 9, 12); box("rgb(38 23 50 / 18%)", 0, 9, 40, 3); }),
     moon: moon(80), "moon-small": moon(46),
+    mist: mist(false), wisps: mist(true),
     "lantern-off": lantern(),
+    "round-sun": disc(44, shades.sun, 4), "round-sun-hover": disc(44, { ...shades.sun, face: C.sunHi, hi: "#FFFFFF" }, 4),
   };
   [["#7FA9D8", "#F0A35E"], ["#5D4F9F", "#EC7867"], ["#D9986E", "#86C566"], ["#4F7F92", "#A99DEB"]].forEach(([shell, band], n) => {
     all[`tape${n}`] = cassette(shell, band, false);
     all[`tape${n}-turned`] = cassette(shell, band, true);
   });
   LIGHTS.forEach((light, n) => { all[`lantern${n}`] = lantern(light); });
-  [C.teal, C.leaf, C.paperDark, ...RARITY_COLORS].forEach((color, n) => { all[`flag${n}`] = flag(color, lighter(color, 0.45), darker(color, 0.35)); });
   for (const [name, shade] of Object.entries(shades)) {
     all[`button-${name}`] = piece(20, 20, { r: 4, lip: 3, ...shade });
     all[`button-${name}-hover`] = piece(20, 20, { r: 4, lip: 3, ...shade, face: shade.hi, hi: "#FFFFFF" });
     all[`button-${name}-down`] = piece(20, 20, { r: 4, lip: 1, down: 2, ...shade });
-    all[`round-${name}`] = disc(44, shade, 4);
-    all[`round-${name}-hover`] = disc(44, { ...shade, face: shade.hi, hi: "#FFFFFF" }, 4);
   }
   return all;
 }

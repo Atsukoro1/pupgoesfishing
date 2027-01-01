@@ -1,10 +1,11 @@
 //! Going from place to place: who may come where, and what is seen on arrival.
 
 use super::isles::{Home, MOST_GUESTS};
-use super::{Game, LAKE, Session, saved};
+use super::{Game, LAKE, LineState, SEEN_FROM, Session, saved};
 use crate::db::Stay;
 use pup_shared::map::Map;
-use pup_shared::proto::{Goal, Motion, ServerMsg, Trust};
+use pup_shared::proto::{Dir, Goal, Motion, ServerMsg, Trust};
+use pup_shared::room::of_place;
 
 /// So many pups fit on an isle. The last place is kept for its owner.
 pub(super) const MOST_PUPS: usize = 40;
@@ -75,7 +76,7 @@ impl Game {
             },
             None => {
                 let (name, title) = (String::new(), String::new());
-                ServerMsg::Place { owner: LAKE, name, title, build: false, isle: Vec::new() }
+                ServerMsg::Place { owner: place, name, title, build: false, isle: Vec::new() }
             }
         };
         let here = self.players.iter().filter(|(other, s)| **other != id && s.place == place);
@@ -83,6 +84,16 @@ impl Game {
         let mut news: Vec<_> = std::iter::once(sign).chain(stock).chain(here.map(|(id, s)| ServerMsg::Player(s.player(*id)))).collect();
         news.extend(self.toys_in(place).into_iter().map(|toy| ServerMsg::Toy(toy.clone())));
         news.extend(self.holds_in(place));
+        // A rare fish may be on a line already.
+        news.extend(self.players.iter().filter(|(other, s)| **other != id && s.place == place).filter_map(|(other, s)| {
+            let (LineState::Bite { catch, .. } | LineState::Reeling { catch, .. }) = &s.line.as_ref()?.state else { return None };
+            (catch.rarity() >= SEEN_FROM).then(|| ServerMsg::Hooked { id: *other, fish: Some((catch.rarity(), catch.shadow())) })
+        }));
+        if place == LAKE {
+            news.push(self.strays.message());
+            news.extend(self.boats_message());
+            news.extend(self.sleeper.message());
+        }
         for msg in news {
             self.send(id, &msg);
         }
@@ -91,6 +102,7 @@ impl Game {
 
     /// Takes a pup to a place that it may enter.
     pub(super) fn go(&mut self, id: u32, to: u32, now: u64) {
+        self.ashore(id);
         self.lose_line(id);
         self.forget_offers(id);
         if let Some(place) = self.players.get(&id).map(|s| s.place) {
@@ -98,16 +110,20 @@ impl Game {
         }
         self.rise(id);
         self.pack_toy(id);
-        let left = self.players.get(&id).and_then(|s| s.lake).filter(|&(x, y)| {
-            to == LAKE && self.places.lake.walkable(x as i32, y as i32)
-        });
-        let (x, y) = left.unwrap_or_else(|| self.arrival(to));
-        let Some(s) = self.players.get_mut(&id) else { return };
-        if s.place == LAKE {
-            s.lake = Some((s.motion.x, s.motion.y));
+        let Some((from, mut lake)) = self.players.get(&id).map(|s| (s.place, s.lake)) else { return };
+        // Out of a shop there is only its door.
+        if let Some(shop) = of_place(from).or(of_place(to)) {
+            lake = self.before_door(shop);
+        } else if from == LAKE {
+            lake = self.players.get(&id).map(|s| (s.motion.x, s.motion.y));
         }
-        let from = std::mem::replace(&mut s.place, to);
-        s.motion = Motion { x, y, ..Motion::default() };
+        let left = lake.filter(|&(x, y)| to == LAKE && self.places.lake.walkable(x as i32, y as i32));
+        let inside = of_place(to).map(|_| self.on_the_mat(to));
+        let (x, y) = left.or(inside).unwrap_or_else(|| self.arrival(to));
+        let Some(s) = self.players.get_mut(&id) else { return };
+        (s.place, s.lake) = (to, lake);
+        let dir = if inside.is_some() { Dir::Up } else { Dir::Down };
+        s.motion = Motion { x, y, dir, ..Motion::default() };
         s.moved = false;
         if let Some(s) = self.players.get(&id) {
             self.save_place(s, now);
@@ -121,6 +137,9 @@ impl Game {
         let here = (s.motion.x, s.motion.y);
         let (at, stay) = if s.place == LAKE {
             (Some(here), None)
+        } else if let Some(shop) = of_place(s.place) {
+            // Shops close behind whoever leaves the game.
+            (self.before_door(shop).or(s.lake), None)
         } else {
             let until = if self.invites.contains_key(&(s.place, s.who())) { now + INVITED_MS } else { 0 };
             (s.lake, Some(Stay { isle: s.place, at: here, until }))
@@ -165,6 +184,10 @@ impl Game {
         if to == place {
             if !key {
                 self.notice(id, "You are here already.");
+            }
+        } else if let Some(shop) = of_place(to) {
+            if self.may_go_in(id, shop) {
+                self.go(id, to, now);
             }
         } else if to == LAKE || self.may_enter(id, who, to, now) {
             self.go(id, to, now);

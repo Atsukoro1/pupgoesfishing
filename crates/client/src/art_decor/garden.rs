@@ -92,7 +92,11 @@ pub(super) struct Pen<'a> {
     pub it: &'a Moving<'a>,
 }
 
-impl Pen<'_> {
+impl<'a> Pen<'a> {
+    pub fn new(frame: &'a mut Canvas, it: &'a Moving<'a>) -> Self {
+        Pen { frame, it }
+    }
+
     fn place(&self, x: i32, up: i32) -> (i32, i32) {
         (self.it.foot.0 + if self.it.flip { -x } else { x }, self.it.foot.1 - up)
     }

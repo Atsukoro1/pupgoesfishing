@@ -1,11 +1,13 @@
 // High fives, kisses, leashes and the like: the menu that opens over a pup, the
 // cards with which one pup asks another, and the signs of who holds whom.
 
-import { catalog, face, picture, pup } from "./wasm.js";
-import { $, el, icon, lower, offer, saved, toast } from "./dom.js";
+import { catalog, picture, pup } from "./wasm.js";
+import { $, el, icon, length, lower, offer, refill, saved, toast } from "./dom.js";
 import { pump } from "./net.js";
+import { fishButton } from "./profile.js";
 import * as sound from "./sound.js";
 import { once } from "./toys.js";
+import { plan } from "./voice.js";
 
 /** What the other pup reads, and what the one who asked reads. */
 const WORDS = [
@@ -17,9 +19,14 @@ const WORDS = [
   [(who) => `${who} asks you to dance.`, (who) => `You asked ${who} to dance.`, "Dance"],
   [(who) => `${who} wants to put you on a leash.`, (who) => `You hold out a leash to ${who}.`, "Put it on"],
   [(who) => `${who} wants to put you in a cage.`, (who) => `You asked ${who} into a cage.`, "Go in"],
+  // `takes`: it is the one who asks that has the boat.
+  [(who, takes) => (takes ? `${who} has a seat for you in the boat.` : `${who} would like to come along in your boat.`),
+    (who, takes) => (takes ? `You keep a seat in your boat for ${who}.` : `You asked ${who} for a seat in the boat.`), "All aboard!"],
 ];
 /** The two deeds that go on until somebody ends them. */
 const [LEASH, CAGE] = [6, 7];
+/** One sits in the boat of the other. */
+const RIDE = 8;
 
 const menu = $("#meet");
 const cards = $("#asks");
@@ -27,21 +34,21 @@ const cards = $("#asks");
 /** Where the menu is a sheet at the lower edge instead of over the pup. */
 const narrow = matchMedia("(max-width: 760px), (max-height: 520px)");
 
-/** Set by main.js: { me, name(id), isMuted(id), mute(id), focus(), closeWindows(), news(text),
+/** Set by main.js: { me, name(id), about(id), change(), moves(), isMuted(id), mute(id), focus(), closeWindows(), news(text),
  *  more(id, hide) }, the last one for a button below the deeds. */
 let game;
 export function connect(it) { game = it; }
 
 /** Whose menu is open, 0 for nobody's. */
 let open = 0;
-export const isOpen = () => open > 0;
+export const isOpen = (id) => (id ? open === id : open > 0);
 
 /** The two pups in the picture play their part while `node` is pointed at.
  *  `asked` if the other one began. */
 function still(deed, id, node, asked = 0) {
   const size = catalog.deeds[deed][2];
   const canvas = picture(pup.draw_deed(deed, id, -1, asked), size);
-  canvas.classList.toggle("tall", deed === CAGE);
+  canvas.classList.toggle("tall", deed === CAGE || deed === RIDE);
   let since = 0;
   const step = () => {
     if (!since) return;
@@ -62,29 +69,124 @@ function still(deed, id, node, asked = 0) {
   return { canvas, begin };
 }
 
-export function show(id) {
-  if (!id || id === game.me() || !game.name(id)) return;
-  open = id;
-  const name = game.name(id);
-  const muted = game.isMuted(id);
-  const buttons = catalog.deeds.map(([label], n) => {
-    if (n >= LEASH) return holdButton(n, label, id);
-    const button = el("button.slot", { type: "button", onclick: () => choose(n) });
-    button.append(still(n, id, button).canvas, el("span", {}, label), el("kbd", {}, n + 1));
-    return button;
-  });
-  menu.replaceChildren(
-    el("header", {}, face(id), el("strong", {}, name),
-      el("button.tool", {
-        type: "button", title: muted ? `Listen to ${name} again` : `Mute ${name}`,
-        onclick: () => { game.mute(id); show(id); },
+/** The line a pup said last, by its `who`, so that it says it only once. */
+const heard = new Map();
+/** Ends what the pup in the menu is saying. */
+let quiet = () => {};
+
+/** The pup says its line in its own voice, letter by letter. */
+function speak(id, { who, says, voice }, body, said) {
+  quiet();
+  said.textContent = says;
+  if (!says || heard.get(who) === says) return;
+  heard.set(who, says);
+  const { times, long, ...rest } = plan(says, voice);
+  const stop = sound.say({ times, long, ...rest }, voice, { pan: 0, level: 0.9 });
+  const letters = [...says];
+  const since = performance.now();
+  const end = () => {
+    clearInterval(tick);
+    quiet = () => {};
+    said.textContent = says;
+    paint(body, id, 0);
+  };
+  const tick = setInterval(() => {
+    const at = (performance.now() - since) / 1000;
+    // The last sound rings on a little longer, and may.
+    if (at > long + 0.5) return end();
+    const shown = times.filter((time) => time <= at).length;
+    said.replaceChildren(letters.slice(0, shown).join(""), el("span.unsaid", {}, letters.slice(shown).join("")));
+    paint(body, id, at < long && Math.floor(at * 10) % 2);
+  }, 50);
+  said.replaceChildren(el("span.unsaid", {}, says));
+  quiet = () => {
+    if (stop) stop();
+    end();
+  };
+}
+
+function paint(canvas, id, talking) {
+  const c = canvas.getContext("2d");
+  c.clearRect(0, 0, canvas.width, canvas.height);
+  c.drawImage(picture(pup.draw_player(id, talking), catalog.pup), 0, 0);
+}
+
+/** Brings the top of the menu up to date, and leaves the buttons below alone. */
+let update = () => {};
+
+/** The top of the menu: the whole pup, and what it shows of itself. */
+function pockets(id) {
+  const [width, height] = catalog.pup;
+  const body = el("canvas.whole", { width, height });
+  paint(body, id, 0);
+  const header = el("header");
+  const title = el("p.byline");
+  const said = el("p.line");
+  const fish = el("div.trophies");
+  const which = el("p.quiet", { hidden: true });
+  let before = {};
+  const show = (e, [species, best]) => {
+    which.textContent = `${catalog.fish[species].name}, ${length(best)}`;
+    which.hidden = false;
+    const picture = e.currentTarget;
+    picture.classList.remove("flop");
+    void picture.offsetWidth;
+    picture.classList.add("flop");
+    place();
+  };
+  update = () => {
+    const about = game.about(id);
+    const name = game.name(id);
+    const muted = game.isMuted(id);
+    refill(header, el("strong", {}, name),
+      id !== game.me() && el("button.tool", {
+        type: "button", "data-key": "mute", title: muted ? `Listen to ${name} again` : `Mute ${name}`, onclick: () => game.mute(id),
       }, icon(muted ? "hush" : "horn")),
-      el("button.tool.coral", { type: "button", "aria-label": "Close", onclick: hide }, icon("close"))),
-    el("div.deeds", {}, buttons),
-    game.more(id, hide),
-  );
+      el("button.tool.coral", { type: "button", "data-key": "close", "aria-label": "Close", onclick: hide }, icon("close")));
+    title.textContent = about.title;
+    title.hidden = !about.title;
+    said.hidden = !about.says;
+    if (String(about.shows) !== String(before.shows)) {
+      refill(fish, about.shows.map((it) => fishButton(it, (e) => show(e, it))));
+      fish.hidden = !about.shows.length;
+      which.hidden = true;
+    }
+    if (about.says !== before.says) speak(id, about, body, said);
+    before = about;
+    place();
+  };
+  return el("div.pockets", {}, body, el("div", {}, header, title, said, fish, which));
+}
+
+/** Somebody shows something else now, or is muted. */
+export const refresh = (id) => open === id && update();
+
+export function show(id) {
+  if (!id || !game.name(id)) return;
+  quiet();
+  open = id;
+  const top = pockets(id);
+  if (id === game.me()) {
+    menu.replaceChildren(top, el("div.moves", {}, game.moves().map(([picture, label, move]) => el("button", { type: "button", onclick: () => { hide(); move(); } }, icon(picture), label))),
+      el("button.wide", { type: "button", onclick: () => { hide(); game.change(); } }, icon("brush"), "Change it"));
+  } else {
+    // A boat with a free seat comes first. Over the water nothing else can be
+    // done, and in one boat nobody is tied to anything.
+    const boat = pup.aboard(id);
+    const words = boat & 1 ? "Hop in" : boat & 2 ? "Take along" : "";
+    const offered = catalog.deeds.map((_, n) => n).filter((n) => (n === RIDE ? words : boat & 4 ? false : boat & 8 ? n < LEASH : true));
+    const buttons = offered.map((n) => {
+      const [label] = catalog.deeds[n];
+      if (n === RIDE) return el("button.slot.wide.all", { type: "button", onclick: () => choose(n) }, icon("boat"), el("span", {}, words), el("kbd", {}, 1));
+      if (n >= LEASH) return holdButton(n, label, id);
+      const button = el("button.slot", { type: "button", onclick: () => choose(n) });
+      button.append(still(n, id, button).canvas, el("span", {}, label), el("kbd", {}, n + 1));
+      return button;
+    });
+    menu.replaceChildren(top, el("div.deeds", {}, buttons), game.more(id, hide));
+  }
   menu.hidden = false;
-  place();
+  update();
 }
 
 /** Leash and cage, or how to get rid of them if these two have one. */
@@ -95,6 +197,7 @@ function holdButton(kind, label, id) {
 }
 
 export function hide() {
+  quiet();
   open = 0;
   menu.hidden = true;
 }
@@ -118,8 +221,13 @@ export function place(at = game.at(open)) {
 }
 
 export function choose(deed) {
-  if (!open || !catalog.deeds[deed]) return;
+  if (!open || open === game.me() || !catalog.deeds[deed]) return;
   const id = open;
+  const boat = pup.aboard(id);
+  if (boat & 4) {
+    if (!(boat & 3)) return;
+    deed = RIDE;
+  }
   once();
   hide();
   const held = holding(id, deed);
@@ -139,8 +247,12 @@ export function onOffer({ from, to, deed }) {
   // Whoever wants to be left alone does not have to say no every time.
   if (!mine && (game.isMuted(from) || saved.get("alone", false))) return answer(from, deed, false);
   const who = game.name(mine ? to : from) ?? "Somebody";
-  const [theirs, ours, yes] = WORDS[deed];
-  const { canvas, begin } = still(deed, mine ? to : from, null, mine ? 0 : 1);
+  const [told, mineTold, yes] = WORDS[deed];
+  // With a seat in both boats, whoever asks changes into the other one.
+  const takes = deed === RIDE && (pup.aboard(mine ? to : from) & 3) === (mine ? 2 : 1);
+  const [theirs, ours] = [() => told(who, takes), () => mineTold(who, takes)];
+  // In the picture the one who rows sits behind the other one.
+  const { canvas, begin } = still(deed, mine ? to : from, null, Number(mine === takes));
   const card = el(mine ? "div.ask.mine" : "div.ask", { role: mine ? "status" : "alertdialog", "aria-label": theirs(who) },
     canvas,
     el("div", {}, el("p", {}, mine ? ours(who) : theirs(who)),

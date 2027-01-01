@@ -55,6 +55,8 @@ pub enum Arm {
     Around,
     /// Over the head of the other pup, up and down.
     Over(bool),
+    /// Behind the ear of somebody much bigger, a stroke up and one down.
+    Scratch(bool),
     /// Paws in the air: both, or the left or right one.
     Cheer,
     Wave(bool),
@@ -214,6 +216,13 @@ pub fn draw(look: &Look, dir: Dir, frame: Frame, wag: bool) -> Canvas {
     flipped
 }
 
+/// The colours of a sleeve and of a paw, for what a pup holds.
+pub fn arm(look: &Look) -> [u32; 2] {
+    let p = Pup { look, side: Side::Profile, mirrored: false };
+    let fur = if p.style(part::PAWS) == "Long socks" { p.paw(Paw::Limb) } else { p.color(tint::FUR) };
+    [cloth(&p, 'A', 4, 1).unwrap_or(fur), p.paw(Paw::Foot)]
+}
+
 fn assemble(p: &Pup, frame: Frame, wag: bool) -> Canvas {
     let mut c = Canvas::new(W, H);
     let act = if let Frame::Act(act) = frame { act } else { Act::default() };
@@ -292,6 +301,7 @@ fn draw_arms(c: &mut Canvas, p: &Pup, body_y: i32, arm: Arm) {
             Arm::Nose => limb((x, y + 2), (x + REACH - 3, y - 2)),
             Arm::Around => limb((x, y + 2), (x + REACH - 2, y + 2)),
             Arm::Over(up) => limb((x, y + 1), (x + REACH - 2, y - if up { 13 } else { 11 })),
+            Arm::Scratch(up) => limb((x, y + 1), if up { (x + REACH, y - 10) } else { (x + REACH - 2, y - 6) }),
             Arm::Cheer | Arm::Wave(_) => limb((x, y + 2), (x + 8, y - 8)),
         }
         return;

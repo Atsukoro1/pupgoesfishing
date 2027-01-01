@@ -4,7 +4,6 @@
 use super::place::{Area, Standing};
 use super::{Breeze, Hour, Scene, View, each_pixel};
 use crate::canvas::{OPAQUE, mix};
-use crate::ground::WORLD_W;
 use crate::light::lit_by;
 use pup_shared::map::TILE;
 
@@ -50,7 +49,7 @@ impl Scene {
                 };
                 let (fx, fy) = (x - cam.0, y - cam.1);
                 let under = self.frame.get(fx, fy);
-                let warm = self.place.ground.warm[(y * WORLD_W + x) as usize] as i32;
+                let warm = self.warm_at(x, y) as i32;
                 let seen = if under >= OPAQUE { lit_by(under, hour.at(warm)) } else { under & 0xFF_FFFF };
                 // Dark dots on bright ground and in bright skies.
                 let bright = (seen >> 16 & 255) * 3 + (seen >> 8 & 255) * 6 + (seen & 255) > 1750;

@@ -1,10 +1,13 @@
 //! Going from the lake to an isle and from one isle to the next, and what
 //! pups use at every place: its door and its seats.
 
+use super::harbour::{Behind, Door, TABLE};
+use super::rooms::Inside;
 use super::{Actor, App, facing, json, list};
 use pup_shared::isle::Isle;
 use pup_shared::map::{Map, Object, Prop};
 use pup_shared::proto::{ClientMsg, Dir, Friend, Goal, Host, Pose, ServerMsg, Trust};
+use pup_shared::room::of_place;
 
 /// How long clouds take to close over a place, and to open over the next one.
 const CLOSING_SECS: f32 = 0.42;
@@ -99,8 +102,9 @@ impl App {
             return None;
         }
         let ServerMsg::Place { owner, .. } = &msg else { return Some(msg) };
-        let quiet = *owner == self.visit.as_ref().map_or(0, |v| v.owner);
-        if quiet && *owner == 0 {
+        let (to, from) = (*owner, self.place_id());
+        let quiet = to == from;
+        if quiet && to == 0 {
             return Some(msg);
         }
         self.passage = Some(Passage { held: vec![msg], quiet });
@@ -148,8 +152,8 @@ impl App {
             self.arrive();
             return false;
         }
-        let (clock, minute) = (self.now as u64 as u32 & 0x3FFF_FFFF, self.minute());
-        self.scene.draw_closing(self.clouds, clock, minute);
+        self.scene.draw_left_behind();
+        self.draw_clouds();
         true
     }
 
@@ -169,18 +173,24 @@ impl App {
     /// The player is at a place now. Everybody who is there follows.
     pub(super) fn enter(&mut self, owner: u32, name: String, title: String, may_build: bool, bytes: &[u8]) {
         let isle = if owner == 0 { None } else { Isle::from_bytes(bytes) };
-        if owner != 0 && isle.is_none() {
+        let shop = of_place(owner);
+        if owner != 0 && shop.is_none() && isle.is_none() {
             return;
         }
-        let same = owner == self.visit.as_ref().map_or(0, |v| v.owner);
+        let same = owner == self.place_id();
         self.actors.clear();
         self.toys.clear();
+        self.strays.clear();
+        self.fleet.clear();
+        self.end_asking();
+        self.answers.clear();
         self.offers.clear();
         self.deeds.clear();
         self.holds.clear();
         self.lifted.clear();
         self.tug = None;
         self.stop_plans();
+        self.sleeper = Default::default();
         self.heading = None;
         self.mark = None;
         (self.bite, self.reeling, self.again) = (None, None, None);
@@ -199,10 +209,15 @@ impl App {
                 self.scene.show_isle(Map::of_isle(&isle, owner));
                 self.visit = Some(Visit { owner, may_build, stock: Vec::new(), planned: isle.clone(), shown: isle.clone(), real: isle });
             }
-            (None, _) => self.scene.show_lake(),
+            (None, _) => match shop {
+                Some(shop) => self.scene.show_room(Map::of_room(shop)),
+                None => self.scene.show_lake(),
+            },
         }
+        self.inside = shop.map(|shop| Inside::new(shop, self.now));
+        self.trader_size = (0, 0);
         let whose = format!("\"owner\":{owner},\"name\":{},\"title\":{}", json(&name), json(&title));
-        let rest = format!("\"mine\":{mine},\"build\":{may_build},\"level\":{level},\"climate\":{climate}");
+        let rest = format!("\"mine\":{mine},\"build\":{may_build},\"level\":{level},\"climate\":{climate},\"room\":{}", shop.map_or(-1, i32::from));
         self.event("place", &format!("{whose},{rest}"));
         if self.building.is_on() {
             self.tell_built();
@@ -211,28 +226,43 @@ impl App {
 
     // --- the door --------------------------------------------------------------------
 
-    /// The door whose picture is at a point of the world: where it stands.
-    pub(super) fn door_at(&self, (x, y): (i32, i32)) -> Option<(i32, i32)> {
-        let door = self.scene.place.map.objects.iter().find(|o| o.kind == Prop::Door)?;
-        ((x - door.x).abs() < 17 && (-50..6).contains(&(y - door.y))).then_some((door.x, door.y))
+    /// The door whose picture is at a point of the world, or that of the house
+    /// there: where it stands.
+    pub(super) fn door_at(&self, (x, y): (i32, i32)) -> Option<Door> {
+        let door = self.scene.place.map.objects.iter().find(|o| o.kind == Prop::Door);
+        let door = door.filter(|door| (x - door.x).abs() < 17 && (-50..6).contains(&(y - door.y)));
+        door.map(|door| (Behind::Isles, (door.x, door.y))).or_else(|| self.house_at((x, y)))
     }
 
-    pub(super) fn go_to_door(&mut self, from: (i32, i32), door: (i32, i32)) {
+    pub(super) fn go_to_door(&mut self, from: (i32, i32), (way, door): Door) {
         let before = (door.0, door.1 + 10);
-        self.door_after = true;
-        if (from.0 - before.0).abs() < 14 && (from.1 - before.1).abs() < 12 {
+        self.door_after = Some(way);
+        if (from.0 - before.0).abs() < 14 && (from.1 - before.1).abs() < 12 && self.clear_way(from, before) {
+            // The last steps, to stand right before it.
+            self.path = vec![before];
             return;
         }
         let reached = self.standing_near(before).is_some_and(|to| self.walk_right_to(from, to));
         if !reached {
-            self.door_after = false;
+            self.door_after = None;
             return self.notice("There is no way to the door from here.");
         }
         self.mark = self.path.first().map(|&end| (end, self.now));
         self.straighten(from);
     }
 
-    pub(super) fn arrive_at_door(&mut self) {
+    pub(super) fn arrive_at_door(&mut self, way: Behind) {
+        if self.inside.is_some() {
+            return self.arrive_in_room(way);
+        }
+        if way != Behind::Isles {
+            if let Some(a) = self.mine_mut() {
+                a.player.motion.dir = Dir::Up;
+                a.player.motion.pose = Pose::Stand;
+            }
+            self.send_motion();
+            return self.arrive_at_house(way);
+        }
         let door = self.scene.place.map.objects.iter().find(|o| o.kind == Prop::Door).map(|o| (o.x, o.y));
         let Some((a, (x, y))) = self.mine_mut().zip(door) else { return };
         // Something may have come in the way.
@@ -266,10 +296,18 @@ impl App {
             })?,
         };
         let at = Self::seat_on(seat)?;
-        let taken = self.actors.iter().any(|(id, a)| {
-            Some(*id) != self.me && (a.x as i32 - at.0).abs() < 9 && (a.y as i32 - at.1).abs() < 9
-        });
-        (!taken).then(|| (at, self.view_from(seat, at)))
+        (!self.is_taken(at)).then(|| (at, self.view_from(seat, at)))
+    }
+
+    /// Whether somebody else is at a seat.
+    pub(super) fn is_taken(&self, at: (i32, i32)) -> bool {
+        self.is_taken_within(at, 9)
+    }
+
+    pub(super) fn is_taken_within(&self, at: (i32, i32), far: i32) -> bool {
+        self.actors.iter().any(|(id, a)| {
+            Some(*id) != self.me && (a.x as i32 - at.0).abs() < far && (a.y as i32 - at.1).abs() < far
+        })
     }
 
     /// Whoever sits on a cushion or a stool turns to the fire or the table.
@@ -277,10 +315,17 @@ impl App {
         if !matches!(seat.kind, Prop::Cushion | Prop::Stool) {
             return Dir::Down;
         }
+        if self.inside.is_some() {
+            // To whoever may sit at the other side of the table.
+            let others = self.scene.place.map.objects.iter().filter(|o| (o.x, o.y) != (seat.x, seat.y));
+            let beside = others.filter(|o| (o.y - seat.y).abs() < 24 && (o.x - seat.x).abs() < 76).min_by_key(|o| (o.x - seat.x).abs());
+            return beside.map_or(Dir::Down, |o| if o.x < seat.x { Dir::Left } else { Dir::Right });
+        }
         let far = |o: &Object| (o.x - at.0).abs().max((o.y - 4 - at.1).abs());
         let worth = |o: &&Object| match o.kind {
             Prop::Fire | Prop::Fireplace => far(o) < 80,
             Prop::Table | Prop::Piano => far(o) < 34,
+            Prop::TeaTable => far(o) < TABLE,
             _ => false,
         };
         let goal = self.scene.place.map.objects.iter().filter(worth).min_by_key(|o| far(o));

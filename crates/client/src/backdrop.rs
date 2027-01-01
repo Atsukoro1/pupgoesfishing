@@ -5,20 +5,21 @@
 //! the water moves far slower than the screen is drawn.
 
 use crate::canvas::{LIT, OPAQUE, bayer, mix, shade};
-use crate::ground::{Ground, SHADED, WORLD_W};
-use crate::light::{WATER_STEPS, around, lit_by, water};
+use crate::ground::{FALLEN, FALLS, Ground, SHADED};
+use crate::light::{WATER_STEPS, around, lit_by, water, water_step};
 use crate::mood::air_at;
 use crate::pairs::Bgr;
+use crate::theme::{OWN, SIDES, THIRD, of_side, side};
 use crate::scene::{FOAM, Hour, MOON, Moon, View};
 use pup_shared::map::hash;
 
 pub const TEX: i32 = 128;
+/// Deeper than this is only the heart of the harbour lake, see `third.rs`.
+const HEART: i32 = 212;
 const TEXELS: usize = (TEX * TEX) as usize;
 /// Milliseconds until all water is painted anew, and all light, mist and
 /// clouds. They move by a pixel in about this time.
 const RENEWED_IN: [i32; 2] = [130, 420];
-/// Steps of the light from the cold to the warm side.
-pub const SIDES: usize = 16;
 
 /// Soft noise that repeats every `TEX` pixels, for waves, clouds and fog.
 pub struct Textures {
@@ -92,6 +93,7 @@ impl<'a> Painter<'a> {
         let morning = around(view.minute, 6.2, 2.2) + view.rain * 0.22;
         let mist = |share: f32| {
             std::array::from_fn(|cold| {
+                let cold = if cold == 255 - OWN as usize { ((1.0 - THIRD.air) * 255.0) as usize } else { cold };
                 let amount = morning * share + (cold as i32 - 120).max(0) as f32 / 135.0 * 0.5;
                 if amount < 0.03 { 0.0 } else { amount }
             })
@@ -120,13 +122,15 @@ impl<'a> Painter<'a> {
 
     /// Paints ground and water of a row from the world position on.
     pub fn colors(&self, x0: i32, y: i32, color: &mut [u32]) {
-        let from = (y * WORLD_W + x0) as usize;
+        let from = (y * self.ground.w + x0) as usize;
         let land = &self.ground.land[from..][..color.len()];
         let depth = &self.ground.depth[from..][..color.len()];
         let warm = &self.ground.warm[from..][..color.len()];
         for (n, out) in color.iter_mut().enumerate() {
             *out = if land[n] >= OPAQUE {
                 land[n]
+            } else if land[n] == FALLS && depth[n] > 0 {
+                self.falling(x0 + n as i32, y, depth[n] as i32, warm[n] as i32)
             } else if depth[n] > 0 {
                 self.water(x0 + n as i32, y, depth[n] as i32, warm[n] as i32, land[n] == SHADED)
             } else {
@@ -137,7 +141,7 @@ impl<'a> Painter<'a> {
 
     /// Works out what lies over the same row.
     fn veils(&self, x0: i32, y: i32, mist: &mut [u8], tone: &mut [u8], air: &mut [u8]) {
-        let from = (y * WORLD_W + x0) as usize;
+        let from = (y * self.ground.w + x0) as usize;
         let land = &self.ground.land[from..][..mist.len()];
         let depth = &self.ground.depth[from..][..mist.len()];
         let warm = &self.ground.warm[from..][..mist.len()];
@@ -162,7 +166,7 @@ impl<'a> Painter<'a> {
     /// Which light of `Tones` falls on a point.
     fn tone(&self, x: i32, y: i32, warm: i32) -> u8 {
         let dither = bayer(x, y) - 8;
-        let side = ((warm + dither) / 16).clamp(0, SIDES as i32 - 1) as u8;
+        let side = side(warm, dither) as u8;
         if !self.cloudy {
             return side;
         }
@@ -175,6 +179,19 @@ impl<'a> Painter<'a> {
         side + if n + dither / 3 > 136 { SIDES as u8 } else { 0 }
     }
 
+    /// Water that falls through the sky, in long threads that turn white.
+    fn falling(&self, x: i32, y: i32, fallen: i32, warm: i32) -> u32 {
+        let dither = bayer(x, y) - 8;
+        let down = y - self.clock / 20;
+        let threads = tex(&self.noise.waves, x * 7, down / 3) * 2 + tex(&self.noise.clouds, x * 9 + 40, down / 2);
+        let tones = &self.waters[water_step(warm, 0)];
+        let level = threads / 3 + dither + fallen * 48 / FALLEN as i32;
+        let color = tones[match level { ..=108 => 2, ..=140 => 1, _ => 0 }];
+        // It breaks at the edge, and below it is more and more mist.
+        let white = if fallen == 1 { 120 } else { fallen * 130 / FALLEN as i32 };
+        OPAQUE | mix(color, FOAM, white)
+    }
+
     fn water(&self, x: i32, y: i32, depth: i32, warm: i32, shaded: bool) -> u32 {
         let t = self.clock;
         let (slow, fast, down) = (t / 210, t / 150, t / 500);
@@ -184,8 +201,9 @@ impl<'a> Painter<'a> {
         let b = tex(&self.noise.waves, (x - fast + y / 3) / 2 + 37, y - down);
         let current = a * 5 + b * 2 + depth * 2;
         let band = current / 170;
-        let step = (warm * (WATER_STEPS as i32 - 1) + dither * 12 + 128) / 255;
-        let tones = &self.waters[step.clamp(0, WATER_STEPS as i32 - 1) as usize];
+        let tones = &self.waters[water_step(warm, dither)];
+        // Everything that shines on the water is as warm as the air there.
+        let feels = if warm == OWN as i32 { 200 } else { warm };
         let level = depth + (b - 128) / 7 + dither / 2;
         let mut color = tones[match level {
             ..=22 => 0,
@@ -201,10 +219,13 @@ impl<'a> Painter<'a> {
         // A shimmer of oil in wide patches.
         let sheen = tex(&self.noise.clouds, (x + y) / 3 + down * 2, (y - x / 2) / 2 + 40) - 128;
         if sheen > 0 {
-            let oil = mix(0x74E0CE, 0xF9A9C4, (warm * 2 - 128).clamp(0, 256));
+            let oil = mix(0x74E0CE, 0xF9A9C4, (feels * 2 - 128).clamp(0, 256));
             color = mix(color, oil, sheen);
         }
         let mut shining = 0;
+        if warm == OWN as i32 && depth > HEART {
+            (color, shining) = self.heart(x, y, depth - HEART, (a, b), color);
+        }
 
         // The moon lies deep below, bent by the waves above it.
         if (x - MOON.0).abs() < MOON.2 + 20
@@ -228,11 +249,33 @@ impl<'a> Painter<'a> {
         }
         if shining > 0 {
             let dark = lit_by(color, self.hour.at(warm));
-            let tint = if warm > 128 { 0xFFC2DE } else { 0x8CF6F0 };
+            let tint = if feels > 128 { 0xFFC2DE } else { 0x8CF6F0 };
             LIT | mix(dark, mix(color, tint, 90), shining)
         } else {
             OPAQUE | color
         }
+    }
+}
+
+impl Painter<'_> {
+    /// The heart of the harbour lake is a deep blue. Wide soft lights drift over
+    /// it, and far below something sparkles now and then. Returns the colour and
+    /// how much it shines by itself.
+    fn heart(&self, x: i32, y: i32, inside: i32, (a, b): (i32, i32), color: u32) -> (u32, i32) {
+        let t = self.clock;
+        let dither = bayer(x, y) - 8;
+        let color = mix(color, 0x15173F, (inside * 4).min(158));
+        let near = inside.min(24);
+        let other = tex(&self.noise.clouds, x * 2 / 3 - t / 260 + 90, y + y / 2 + t / 420);
+        let level = ((a + other + b / 4 - 300 + dither * 2) / 15).clamp(0, 3) * near / 8;
+        let mut lit = (mix(color, 0x5CC3CC, level * 5), self.night * level / 60);
+        let r = hash(x, y, 154) as i32 & 0xFF_FFFF;
+        if r % 149 == 0 {
+            let strong = ((t as f32 / (900.0 + (r / 149 % 900) as f32) + r as f32 * 0.001).sin() * 1.7 - 0.7).max(0.0);
+            let strong = (strong * near as f32 * 9.0) as i32;
+            lit = (mix(lit.0, [0xBFF6EE, 0xFFE3B8][(r >> 18) as usize & 1], strong), lit.1.max(self.night * strong / 256));
+        }
+        lit
     }
 }
 
@@ -242,7 +285,7 @@ pub type Tones = [Bgr; SIDES * 2];
 pub fn tones(hour: &Hour) -> Tones {
     let less = hour.cloud_shadow();
     std::array::from_fn(|n| {
-        let [r, g, b] = hour.at((n % SIDES) as i32 * 17);
+        let [r, g, b] = hour.at(of_side(n % SIDES));
         let less = if n < SIDES { 0 } else { less };
         [b - less / 2, g - less, r - less, 0].map(|c| c as i16)
     })
@@ -380,14 +423,14 @@ mod tests {
     fn what_is_kept_is_what_would_be_painted() {
         let (ground, noise) = (Ground::paint(&Map::lake()), Textures::new());
         let view = View {
-            corner: (0, 0), clock: 41_300, now_ms: 1_795_400_300_000, minute: 1300.0, rain: 0.5, me: None, mark: None, deeds: Vec::new(), holds: Vec::new()
+            corner: (0, 0), clock: 41_300, now_ms: 1_795_400_300_000, minute: 1300.0, rain: 0.5, me: None, mark: None, deeds: Vec::new(), holds: Vec::new(), strays: Vec::new(), answers: Vec::new(), doors: Vec::new(), bell: None, trader: None
         };
         let hour = Hour::of(&view);
         let painter = Painter::new(&ground, &noise, &view, &hour).with_moon(&view);
         let (w, h) = (90, 70);
         let mut kept = Backdrop::new(w, h);
         // Steps in all directions, one of them farther than the screen is wide.
-        for cam in [(700, 500), (703, 498), (690, 520), (690, 521), (300, 40), (301, 0), (0, 0)] {
+        for cam in [(700, 964), (703, 962), (690, 984), (690, 985), (1540, 1120), (1541, 1080), (1240, 60)] {
             kept.follow(cam, &painter);
             let mut fresh = Backdrop::new(w, h);
             fresh.follow(cam, &painter);

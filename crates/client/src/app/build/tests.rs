@@ -29,7 +29,7 @@ struct Game {
 fn player(id: u32, (x, y): (i32, i32)) -> ServerMsg {
     let voice = Voice { kind: 1, pitch: 50, speed: 60, melody: 70 };
     let motion = Motion { x: x as u16, y: y as u16, dir: Dir::Down, pose: Pose::Stand };
-    ServerMsg::Player(Player { id, who: id, name: "Rex".into(), look: Look::default(), voice, motion, bobber: None })
+    ServerMsg::Player(Player { id, who: id, name: "Rex".into(), look: Look::default(), voice, profile: Default::default(), motion, bobber: None })
 }
 
 fn bare(level: u8) -> Isle {
@@ -56,6 +56,7 @@ impl Game {
         let owned = (0..ITEMS.len() as u8).map(|row| (ISLE_SLOT, row)).collect();
         let welcome = ServerMsg::Welcome {
             id: ME, code: String::new(), server_ms: 1_000_000, raining: false, coins: 0, owned, log: vec![],
+            bynames: vec![],
         };
         app.on_server(&welcome.encode(), 0.0);
         let spawn = app.scene.place.map.spawn;
@@ -218,7 +219,7 @@ fn travelling_changes_everything_at_once() {
     assert_eq!(here, [ME, 9], "whoever stayed at the lake is gone");
     assert_eq!(
         game.last("place"),
-        "{\"t\":\"place\",\"owner\":7,\"name\":\"Rex\",\"title\":\"Home\",\"mine\":true,\"build\":true,\"level\":1,\"climate\":0}"
+        "{\"t\":\"place\",\"owner\":7,\"name\":\"Rex\",\"title\":\"Home\",\"mine\":true,\"build\":true,\"level\":1,\"climate\":0,\"room\":-1}"
     );
     let me = game.app.mine().unwrap();
     let far = (game.app.camera.0 - me.x).hypot(game.app.camera.1 - me.y);

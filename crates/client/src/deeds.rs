@@ -1,13 +1,15 @@
 //! What it looks like when two pups do something together: a little play for
 //! every deed, told by how long ago it began.
 
+use crate::art_boat;
 use crate::art_hold;
 use crate::art_pup::{self, Act, Arm, Frame};
 use crate::canvas::Canvas;
+use pup_shared::boat::seat;
 use pup_shared::look::Look;
 use pup_shared::map::hash;
 use pup_shared::proto::Dir;
-use pup_shared::together::{BOOP, CAGE, DANCE, DEEDS, HIGH_FIVE, HUG, KISS, LEASH, PAT};
+use pup_shared::together::{BOOP, CAGE, DANCE, DEEDS, HIGH_FIVE, HUG, KISS, LEASH, PAT, RIDE};
 
 /// One of the two pups before the play begins.
 pub struct Actor<'a> {
@@ -211,7 +213,7 @@ pub const STILL: (i32, i32) = (62, 48);
 const TALL: (i32, i32) = (74, 72);
 
 pub fn still_size(deed: u8) -> (i32, i32) {
-    if deed == CAGE { TALL } else { STILL }
+    if matches!(deed, CAGE | RIDE) { TALL } else { STILL }
 }
 /// So many moments tell the whole play on a sheet.
 pub const MOMENTS: i32 = 10;
@@ -221,6 +223,10 @@ pub fn still(deed: u8, age: Option<i32>, a: &Look, b: &Look) -> Canvas {
     let size = still_size(deed);
     let mut c = Canvas::new(size.0, size.1);
     if deed as usize >= DEEDS.len() {
+        return c;
+    }
+    if deed == RIDE {
+        ride(&mut c, age.unwrap_or(0), a, b);
         return c;
     }
     let age = age.unwrap_or(meets(deed) + if deed == DANCE { 1000 } else { 330 });
@@ -250,6 +256,14 @@ pub fn still(deed: u8, age: Option<i32>, a: &Look, b: &Look) -> Canvas {
     }
     sparkle(&mut c, deed, age, mouth(&one, &parts[0]), mouth(&two, &parts[1]));
     c
+}
+
+/// Both in a boat, and somewhere ahead.
+fn ride(c: &mut Canvas, age: i32, a: &Look, b: &Look) {
+    let stroke = (age / 140 % art_boat::STROKE as i32) as u8;
+    let arts = [b, a].map(|look| art_pup::draw(look, Dir::Right, Frame::Sit, age / 170 % 2 == 1));
+    let mut sitters = [false, true].map(|guest| art_boat::Sitter { art: &arts[guest as usize], at: seat(0, guest, false) });
+    art_boat::draw(c, (33, 56 - (age / 560 % 2)), &art_boat::halves(0, stroke), &mut sitters);
 }
 
 /// Hearts, sparks and notes around the point where they meet. `left` and
@@ -386,6 +400,7 @@ pub fn icon(deed: u8) -> &'static [&'static str] {
         BOOP => &["..kkk..", ".kkkkk.", ".kwkkk.", "..kkk..", "...k...", ".k.k.k.", "..k.k.."],
         PAT => &["...ttt.", "..ttttt", ".o.ttt.", ".......", "..kkk..", ".kkkkk.", ".kkkkk."],
         LEASH => &[".ggg...", "g...g..", "g...g..", ".ggg...", "...g...", "....g.g", ".....g."],
+        RIDE => &["...kr..", "...krr.", "...krrr", "...k...", "ttttttt", ".ttttt.", "b.bbb.b"],
         CAGE => &["...g...", "..ggg..", ".g.g.g.", "g..g..g", "g..g..g", "g..g..g", "ggggggg"],
         _ => &["...nnnn", "...n..n", "...n..n", "...n..n", ".nnnnnn", "nnnnnn.", ".n..n.."],
     }

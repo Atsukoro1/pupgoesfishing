@@ -1,5 +1,6 @@
 // Building: the workbench at the lower edge of the screen, with everything that
-// can be put on an isle, its tools and its keys.
+// can be put on an isle, its tools and its keys. The shop for home and garden
+// at the harbour shows the same drawers, without the tools.
 
 import { catalog, fishPicture, picture, pup } from "./wasm.js";
 import { $, el, goes, icon, number, saved, setIcon, toast } from "./dom.js";
@@ -7,6 +8,7 @@ import { online, pump } from "./net.js";
 import { isle, sky } from "./isleart.js";
 import * as book from "./book.js";
 import * as sound from "./sound.js";
+import * as plank from "./plank.js";
 import * as strokes from "./strokes.js";
 import { once } from "./toys.js";
 
@@ -22,13 +24,18 @@ const bench = $("#workbench");
 const fullness = $("#fullness");
 const touch = matchMedia("(pointer: coarse)");
 
-/** Set by main.js: { world, spot(e), scale(), focus(), clear(), toEnd() }. `clear` puts
- *  away whatever would be in the way of building. */
+/** Set by main.js: { world, spot(e), scale(), focus(), clear(), toEnd(), home(),
+ *  left() }. `clear` puts away whatever would be in the way of building, `left`
+ *  hears that the shop is closed. */
 let game;
 
 /** Whether the workbench is out, and whether the player may build here. */
 let on = false;
 let may = false;
+/** Whether the drawers are those of the shop. */
+let shop = false;
+/** What was last looked at in the shop, for the way home: { row, look }. */
+let carried = null;
 /** Where the player builds: { owner, name, mine }. */
 let place = { owner: 0, name: "", mine: false };
 /** The rows of `ITEMS` that the player has bought. */
@@ -57,8 +64,9 @@ function run(name, ...values) {
 }
 
 export const isOn = () => on;
+export const isShop = () => shop;
 
-const isFree = ({ row, price }) => !price || (place.mine ? bought : stock).has(row);
+const isFree = ({ row, price }) => !price || (place.mine || shop ? bought : stock).has(row);
 const write = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 const press = (node, yes) => node.setAttribute("aria-pressed", yes);
 
@@ -197,7 +205,7 @@ function paintDrawers() {
     item.node.tabIndex = item.row === row || (n === 0 && ITEMS[row]?.group !== group) ? 0 : -1;
     const free = isFree(item);
     item.node.classList.toggle("dear", !free);
-    item.node.classList.toggle("lacks", !free && !place.mine);
+    item.node.classList.toggle("lacks", !free && !place.mine && !shop);
   });
 }
 
@@ -205,7 +213,7 @@ function paintDrawers() {
 
 /** What lies on the counter, with `how` it came there. */
 function shown() {
-  if (wanted) return { ...wanted, how: "wanted" };
+  if (wanted) return { ...wanted, how: shop && isFree(ITEMS[wanted.row]) ? "yours" : "wanted" };
   if (picked) return { ...picked, how: "picked" };
   return tool === PUT && held ? { ...held, how: "held" } : null;
 }
@@ -220,12 +228,13 @@ const act = (picture, text, title, onclick, kind = "") =>
   el(`button${kind}`, { type: "button", title, onclick }, icon(picture), el("span", {}, text));
 const showFish = el("button.fishy", { type: "button", title: "Which fish it shows", onclick: () => openFish() });
 const buy = el("button.sun", { type: "button", onclick: order });
+const homeIt = act("house", "To my isle", "Put it up at home", goHome, ".main");
 const turnIt = act("turn", "Turn", "Turn it round (R)", () => run("build_turn"));
 const copyIt = act("twins", "Copy", "Take another one like it (Ctrl D)", () => run("build_copy"));
 const takeIt = act("broom", "Take away", "Take it away (Del)", () => run("build_take"), ".coral");
 const counter = el("div.counter", {},
   el("div.naming", { role: "status" }, label, words), choices.box,
-  el("div.acts", {}, showFish, buy, turnIt, copyIt, takeIt));
+  el("div.acts", {}, showFish, buy, homeIt, turnIt, copyIt, takeIt));
 
 let counted = "";
 let lookNodes = [];
@@ -254,7 +263,8 @@ const EMPTY = [
 function wordsAbout({ how: why }, short) {
   if (why === "held") return "In your hand";
   if (why === "picked") return "Picked on the isle";
-  if (!place.mine) return `${place.name} has not bought this yet.`;
+  if (why === "yours") return "It lies ready on your isle.";
+  if (!place.mine && !shop) return `${place.name} has not bought this yet.`;
   return short > 0 ? `${number(short)} more coins. Go fishing!` : "Buy it once, use it forever.";
 }
 
@@ -276,13 +286,14 @@ function paintCounter() {
   if (it?.flip) c.setTransform(-1, 0, 0, 1, large.width, 0);
   if (it) c.drawImage(pictureOf(it.row, it.look), 0, 0);
   const short = it?.how === "wanted" ? item.price - coins : 0;
+  homeIt.hidden = it?.how !== "yours";
   bench.dataset.shows = it?.how ?? "nothing";
-  if (!it) setIcon(holding, CURSORS[tool] || "paw");
-  write(label, item?.name ?? ["Your hand", "", "The broom", "The door"][tool]);
-  write(words, it ? wordsAbout(it, short) : EMPTY[tool]);
-  showFish.hidden = item?.kind !== "fish" || it.how === "wanted";
+  if (!it) setIcon(holding, shop ? "house" : CURSORS[tool] || "paw");
+  write(label, item?.name ?? (shop ? SHOP : ["Your hand", "", "The broom", "The door"][tool]));
+  write(words, it ? wordsAbout(it, short) : shop ? "Everything for your isle." : EMPTY[tool]);
+  showFish.hidden = item?.kind !== "fish" || it.how === "wanted" || shop;
   if (!showFish.hidden) paintFishButton(it);
-  buy.hidden = it?.how !== "wanted" || !place.mine;
+  buy.hidden = it?.how !== "wanted" || !(place.mine || shop);
   if (!buy.hidden && buy.dataset.price !== String(item.price)) {
     buy.dataset.price = item.price;
     buy.replaceChildren(el("span", {}, "Buy for"), icon("coin"), number(item.price));
@@ -294,6 +305,11 @@ function paintCounter() {
 /** Takes something from the drawer into the hand, or shows what it costs. */
 function choose(row, look = looks.get(row) ?? 0) {
   closeChooser();
+  if (shop) {
+    looks.set(row, look);
+    wanted = { row, look };
+    return paint();
+  }
   const free = isFree(ITEMS[row]);
   wanted = free ? null : { row, look };
   if (free) hold({ row, look, flip: held?.row === row ? held.flip : false });
@@ -442,7 +458,7 @@ const TOOLS = [
   ["light", "golden", "Light", "The light of the isle", openLight],
   ["undo", "undo", "Undo", "Undo (Ctrl Z)", () => run("build_undo")],
   ["redo", "redo", "Redo", "Do it again (Ctrl Y)", () => run("build_redo")],
-  ["done", "check", "Done", "Put the workbench away (H)", () => { once(); end(); }],
+  ["done", "check", "Done", "Put it away (H)", () => { once(); shop ? closeShop() : end(); }],
 ];
 const tools = Object.fromEntries(TOOLS.map(([id, picture, text, title, onclick]) => {
   const node = act(picture, text, title, onclick, id === "done" ? ".main" : "");
@@ -463,9 +479,10 @@ const CURSORS = ["paw", "", "broom", "door"];
 let aimed = "";
 
 function paint() {
-  if (!on) return;
+  if (!on && !shop) return;
   paintDrawers();
   paintCounter();
+  if (shop) return;
   paintTools();
   paintHow();
   aim();
@@ -549,8 +566,37 @@ const WITH_CTRL = {
   KeyD: () => { if (picked) run("build_copy"); },
 };
 
+/** From the drawers down to the way out, for the arrow keys in the shop. */
+function climb(by) {
+  const stops = [tabs[group], slotsOf(group).find(({ node }) => node.tabIndex === 0)?.node, lookNodes.find((it) => it.tabIndex === 0),
+    [buy, homeIt].find((it) => !it.hidden && !it.disabled), tools.done].filter((it) => it?.offsetParent);
+  const at = stops.findIndex((it) => it === document.activeElement || it.parentNode === document.activeElement?.parentNode);
+  stops[Math.max(0, Math.min(stops.length - 1, at + by))].focus({ preventScroll: true });
+}
+
+/** In the shop one only looks around and buys. Whoever walks leaves it. */
+function onShopKey(e, key) {
+  if (e.defaultPrevented) return true;
+  if (e.altKey || e.ctrlKey || e.metaKey) return false;
+  if (/^Arrow/.test(e.code) && bench.contains(document.activeElement)) {
+    if (/Up|Down/.test(e.code)) climb(e.code === "ArrowUp" ? -1 : 1);
+    return true;
+  }
+  if (WAYS.test(e.code)) {
+    closeShop();
+    return false;
+  }
+  const digit = /^(?:Digit|Numpad)([1-7])$/.exec(e.code);
+  if (e.repeat) return true;
+  if (digit) showGroup(digit[1] - 1);
+  else if (["Escape", "KeyH", "KeyE"].includes(key)) closeShop();
+  else return e.code === "Space" && !e.target.matches("button");
+  return true;
+}
+
 /** Returns whether the key belongs to the workbench. */
 export function onKey(e, key) {
+  if (shop) return onShopKey(e, key);
   if (!on || e.altKey) return false;
   // One of the rows has walked on already.
   if (e.defaultPrevented) return true;
@@ -593,16 +639,21 @@ function end() {
 }
 
 function takeOut() {
+  if (shop) closeShop();
   on = true;
   [picked, wanted, ordered] = [null, null, -1];
   takeTool(HAND);
   dropWelcome();
   saved.set("built", true);
   document.body.classList.add("building");
-  $("#build").setAttribute("aria-pressed", true);
+  plank.setBuilding(true);
   bench.hidden = false;
   run("build_brush", brush);
-  showGroup(group);
+  const from = place.mine ? carried : null;
+  carried = null;
+  showGroup(from ? ITEMS[from.row].group : group);
+  // What was looked at in the shop comes along.
+  if (from) choose(from.row, from.look);
   paint();
   game.toEnd();
   // The pup stays in the middle of what the bench leaves free.
@@ -614,10 +665,53 @@ function putAway() {
   on = false;
   closeChooser();
   bench.hidden = true;
-  document.body.classList.remove("building", "talking");
-  $("#build").setAttribute("aria-pressed", false);
+  document.body.classList.remove("building");
+  plank.setBuilding(false);
   game.world.style.cursor = aimed = "";
   game.focus();
+}
+
+const SHOP = "Home and garden";
+
+/** The drawers of the shop. Buying is the same as at home, and there everything
+ *  lies ready. */
+export function openShop() {
+  if (on || shop || !online()) return false;
+  game.clear();
+  shop = true;
+  [held, picked, wanted, ordered] = [null, null, null, -1];
+  tool = HAND;
+  carried = null;
+  document.body.classList.add("building", "shopping");
+  bench.setAttribute("aria-label", SHOP);
+  bench.hidden = false;
+  how.hidden = true;
+  showGroup(group);
+  paint();
+  game.toEnd();
+  tabs[group].focus({ preventScroll: true });
+  run("look_over_wares", bench.getBoundingClientRect().height / 2 / game.scale());
+  return true;
+}
+
+export function closeShop() {
+  if (!shop) return;
+  shop = false;
+  wanted = null;
+  bench.hidden = true;
+  bench.setAttribute("aria-label", "Building");
+  document.body.classList.remove("building", "shopping");
+  game.left();
+  game.focus();
+}
+
+/** Home with what lies on the counter, right into the hand. */
+function goHome() {
+  const it = wanted;
+  closeShop();
+  carried = it;
+  once();
+  game.home();
 }
 
 export function onBuilding(e) {
@@ -665,9 +759,11 @@ export function allow(e) {
     stock.clear();
   }
   may = Boolean(e.build);
-  $("#build").hidden = !may;
+  plank.allowBuilding(may);
   // The server says why.
   if (on && !may) end();
+  if (!place.mine && e.t === "place" && place.owner) carried = null;
+  if (may && place.mine && carried) return void begin();
   if (may && place.mine && !saved.get("built", false)) welcome();
   else dropWelcome();
 }
@@ -683,8 +779,9 @@ export function onStock({ rows }) {
 /** The pup goes somewhere else. */
 export function leave() {
   if (on) end();
+  if (shop) closeShop();
   may = false;
-  $("#build").hidden = true;
+  plank.allowBuilding(false);
   dropWelcome();
 }
 
@@ -701,7 +798,7 @@ export function start(list) {
 
 export function setCoins(n) {
   coins = n;
-  if (on) paintCounter();
+  if (on || shop) paintCounter();
 }
 
 export function addOwned(row) {
@@ -721,6 +818,7 @@ let turnedDown = false;
 export function refused(text) {
   turnedDown = true;
   ordered = -1;
+  if (shop) paintCounter();
   if (!on) return text;
   if (place.mine || !held || !text.startsWith("That has to be bought")) {
     paintCounter();
@@ -757,7 +855,6 @@ export function connect(it) {
   bench.append(how, chooser, el("div.planks", {},
     el("div.drawers", {}, nav, el("div.drawer", {}, large, holding, things.box, counter)),
     el("div.rack", { role: "group", "aria-label": "Tools" }, Object.values(tools))));
-  $("#build").onclick = begin;
   new ResizeObserver(() => document.body.style.setProperty("--bench", `${bench.offsetHeight}px`)).observe(bench);
   strokes.connect({
     ...it,

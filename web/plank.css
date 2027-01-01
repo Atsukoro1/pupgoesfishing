@@ -1,0 +1,205 @@
+/* --- what lies over the lake ---
+   Nothing but a paw in the corner. It brings up the small plank with everything
+   there is to open, the clock and the coins, and the bubble to write in. What
+   covers the lower edge of the screen lifts all of it by --floor. The others say
+   how high the plank, the purse, the log and a question stand above that. */
+
+body { --floor: 0px; --lift: 22px; --purse: 32px; --aside: 90px; --log: 14px; --ask: 24px; }
+body.slim { --purse: 118px; --aside: 12px; }
+body.menu { --ask: calc(var(--lift) + 136px); }
+body.narrow.menu { --log: 120px; }
+body.slim.menu { --log: 150px; }
+.building { --floor: calc(var(--bench) + 28px); }
+[data-toy="sheet"] { --floor: var(--toy-h); }
+body.covered { --floor: calc(var(--keyboard) / var(--zoom)); --ask: 8px; }
+.covered #paw { display: none; }
+
+#paw, #paw:active:not(:disabled) {
+  position: absolute; right: calc(16px + var(--right)); bottom: calc(14px + var(--bottom) + var(--floor)); width: 60px; min-height: 60px; padding: 0 0 4px;
+  border-image: none; background: var(--charm) center / 60px 60px no-repeat; pointer-events: auto;
+}
+#paw:hover, #paw[aria-expanded="true"] { background-image: var(--charm-hover); }
+#paw:hover { transform: translateY(-2px); }
+#paw:active:not(:disabled), #paw[aria-expanded="true"] { transform: translateY(2px); }
+/* Something new waits behind it. */
+:is(#paw:is(.news, .fresh), .thing.news)::after { content: ""; position: absolute; right: 4px; top: 4px; width: 10px; height: 10px; background: var(--sun); box-shadow: 0 0 0 2px var(--ink); animation: bob 1s steps(2) infinite; }
+
+/* While something bites, the button to reel it in is in its place. */
+#act, #act:active:not(:disabled) {
+  position: absolute; right: calc(8px + var(--right)); bottom: calc(8px + var(--bottom) + var(--floor)); width: 100px; min-height: 100px; padding: 0 0 14px;
+  flex-direction: column; gap: 0; color: var(--ink); border-image: none; background: var(--round-sun) center / 88px 88px no-repeat; pointer-events: auto; animation: hop 0.4s steps(2) infinite;
+}
+#act:hover { background-image: var(--round-sun-hover); }
+#act .icon { width: 36px; height: 36px; }
+#act b { line-height: 18px; white-space: nowrap; }
+body:not(.hooked) #act, .menu #act, .building #act, .hooked:not(.menu) #paw { display: none; }
+
+/* The plank is one piece of wood, as wide as what stands on it. */
+#plank {
+  position: absolute; left: 50%; bottom: calc(var(--lift) + var(--bottom) + var(--floor)); display: flex; transform: translateX(-50%); padding: 0 6px;
+  visibility: hidden; opacity: 0; translate: 0 40px; transition: translate 0.2s cubic-bezier(0.3, 1.3, 0.5, 1), opacity 0.12s steps(3), visibility 0.2s;
+}
+/* It is there at once, or the first thing could not have the keyboard. */
+.menu #plank { visibility: visible; opacity: 1; translate: 0 0; transition-duration: 0.2s, 0.12s, 0s; }
+#plank::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 24px; border-image: var(--plank) 2 6 3 6 fill / 4px 12px 6px; box-shadow: 0 6px 0 #26173240; }
+.thing, .thing:hover:not(:disabled), .thing:active:not(:disabled), .thing[aria-pressed="true"] {
+  position: relative; align-items: flex-end; width: 60px; min-height: 76px; padding: 0 0 12px; border-image: none; background: var(--thing-shadow) center calc(100% - 8px) / 44px 10px no-repeat;
+}
+#plank .thing { pointer-events: auto; }
+.thing canvas { flex: none; transition: translate 0.1s steps(3); }
+.thing:is(:hover, :focus-visible, :active) canvas { translate: 0 -8px; }
+.thing:focus-visible { outline: none; }
+.thing[data-thing="mute"][aria-pressed="true"] canvas { filter: grayscale(1) brightness(0.75); }
+.thing[data-thing="build"][aria-pressed="true"] canvas { filter: drop-shadow(0 -2px 0 var(--sun)) drop-shadow(0 2px 0 var(--sun)) drop-shadow(2px 0 0 var(--sun)) drop-shadow(-2px 0 0 var(--sun)); }
+/* Its name stands over the one that is pointed at. */
+.thing b { position: absolute; left: 50%; bottom: 74px; display: none; align-items: center; gap: 8px; transform: translateX(-50%); font-size: 24px; line-height: 30px; white-space: nowrap; color: #fffbf0; pointer-events: none; }
+.thing:is(:hover, :focus-visible, :active) b { display: flex; }
+.thing kbd { height: 24px; min-width: 22px; padding: 0 6px 4px; font-size: 16px; }
+
+/* What lies over the lake is in the light of the hour. */
+[data-part="night"] #plank::before { filter: brightness(0.72) saturate(0.85) hue-rotate(-8deg); }
+
+/* The clock and the coins stand beside the paw, for as long as the menu is open. */
+#purse {
+  position: absolute; right: calc(var(--aside) + var(--right)); bottom: calc(var(--purse) + var(--bottom) + var(--floor)); display: none; align-items: center; gap: 16px; color: #fffbf0; white-space: nowrap;
+}
+.menu #purse, .building #purse { display: flex; }
+#purse > span { display: flex; align-items: center; gap: 8px; pointer-events: auto; }
+/* What is still to be caught here and now. */
+#goal, #goal:hover:not(:disabled), #goal:active:not(:disabled) { min-height: 44px; margin: -8px 0; padding: 0; gap: 4px; border-image: none; color: var(--sun); pointer-events: auto; }
+#goal canvas { width: 50px; height: 30px; }
+#goal:hover canvas { translate: 0 -2px; }
+/* Whoever builds always sees what it costs. */
+#fullness { display: none !important; }
+.building #fullness { display: flex !important; }
+.building #purse { left: calc(16px + var(--left)); right: auto; top: calc(14px + var(--top)); bottom: auto; }
+.building :is(#clock, #goal, #gamesign, #call, #hint), .building:not(.shopping) .thing:is([data-thing="creator"], [data-thing="book"], [data-thing="toys"]) { display: none; }
+#fullness.full { color: #ffd2b8; }
+.building.menu #workbench .how { visibility: hidden; }
+
+/* --- talking --- */
+
+/* What is written comes out of the mouth of the pup. */
+#speech {
+  position: fixed; z-index: 2; left: 0; top: 0; zoom: var(--zoom); display: none; width: 176px; padding: 0 6px 2px; color: var(--ink); border-image: var(--bubble) 8 fill / 16px; animation: appear 0.14s steps(3);
+}
+.menu #speech, .talking #speech { display: block; }
+.starting #speech, .hooked:not(.talking) #speech { display: none; }
+.talking #speech { width: 296px; padding-bottom: 8px; }
+#speech::after {
+  content: ""; position: absolute; left: calc(var(--tail, 88px) - 8px); bottom: -8px; width: 16px; height: 10px; background: var(--tail-art) center / 16px 10px no-repeat;
+}
+#speech > div:first-child { display: flex; align-items: center; }
+#say, #say:focus { flex: 1 1 auto; width: 100%; min-height: 38px; padding: 4px 10px 6px; border-image: none; filter: none; }
+#speech #send { min-height: 38px; width: 40px; margin: -2px 0 0; }
+#emotebar { display: none; justify-content: space-between; padding: 0 4px; }
+.talking #emotebar { display: flex; }
+#emotebar button, #emotebar button:is(:hover, :active):not(:disabled) { width: 34px; min-height: 30px; padding: 0; border-image: none; }
+#emotebar button:hover { translate: 0 -2px; }
+#emotebar img { display: block; width: 14px; height: 14px; }
+
+/* What was said goes away after a while, and is back while one writes. */
+#chat { position: absolute; left: calc(16px + var(--left)); bottom: calc(var(--log) + var(--bottom) + var(--floor)); display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: min(400px, calc(100vw / var(--zoom) - 110px)); }
+#chatlog {
+  width: 100%; max-height: 176px; overflow-y: auto; padding: 24px 6px 4px 4px; overflow-wrap: anywhere; user-select: text; scrollbar-width: none;
+  mask-image: linear-gradient(transparent, #000 32px);
+}
+#chatlog::-webkit-scrollbar { display: none; }
+#chatlog:empty { display: none; }
+#chatlog li { transition: opacity 0.6s steps(6); }
+body:not(.talking) #chatlog .old { opacity: 0; }
+body:not(.talking) #newer { display: none; }
+.talking #chatlog { max-height: min(320px, calc(100dvh / var(--zoom) - 220px)); pointer-events: auto; }
+#chatlog b { color: var(--sun); }
+#chatlog .news { color: #c9f0b0; }
+#newer { min-height: 30px; margin: -4px 0; color: var(--ink); pointer-events: auto; }
+.building #chatlog { max-height: 92px; }
+
+/* What to do, until the first fish. */
+#hint { position: absolute; left: 50%; bottom: calc(24px + var(--bottom) + var(--floor)); transform: translateX(-50%); width: max-content; max-width: min(420px, calc(100vw / var(--zoom) - 180px)); padding: 6px 16px 10px; text-align: center; color: var(--ink); border-image: var(--bubble) 8 fill / 16px; }
+#hint:empty, .menu #hint, .talking #hint { display: none; }
+body:has(.ask) #hint { visibility: hidden; }
+/* Nor may what was said lie under a question or a fish. */
+.slim:has(.ask, .catch):not(.talking) #chatlog { visibility: hidden; }
+
+/* Sit down, and pull the line in, for whoever has no keys. */
+.moves { display: flex; gap: 8px; margin-bottom: 8px; }
+.moves button { flex: 1 1 0; }
+
+/* --- small screens --- */
+
+/* The hint and the log share the lower edge. */
+.narrow:has(#hint:not(:empty)):not(.menu, .talking, .building) { --log: 86px; }
+
+@media (max-width: 760px) {
+  body { --lift: 14px; --log: 10px; --ask: 86px; }
+  #paw, #paw:active:not(:disabled) { right: calc(8px + var(--right)); bottom: calc(10px + var(--bottom) + var(--floor)); }
+  #plank { left: calc(6px + var(--left)); right: calc(74px + var(--right)); transform: none; padding: 0 2px; }
+  .thing, .thing:hover:not(:disabled), .thing:active:not(:disabled), .thing[aria-pressed="true"] { flex: 1 1 0; width: 0; }
+  .thing kbd { display: none; }
+  .thing:first-child b { left: 2px; transform: none; }
+  .thing:last-child b, .thing:has(+ [hidden]) b { left: auto; right: 2px; transform: none; }
+  #chat { left: 10px; width: calc(100vw / var(--zoom) - 90px); }
+  #chatlog { max-height: 132px; }
+  #hint { left: calc(12px + var(--left)); right: calc(84px + var(--right)); width: auto; max-width: none; transform: none; }
+  .menu:not(.talking) #speech { width: 184px; }
+}
+/* Eight things need the whole width, and so does a very small phone. */
+@media (max-width: 760px) and (orientation: portrait) {
+  .mayBuild:not(.building, [data-toy="sheet"]) { --lift: 82px; --purse: 184px; &.slim.menu { --log: 216px; } & #plank { right: calc(6px + var(--right)); } }
+}
+@media (max-width: 359px) {
+  body:not(.building, [data-toy="sheet"]) { --lift: 82px; --purse: 184px; &.slim.menu { --log: 216px; } & #plank { right: calc(6px + var(--right)); } }
+}
+
+/* A phone on its side. */
+@media (max-height: 520px) and (orientation: landscape) {
+  body.slim { --purse: 88px; }
+  #chat { width: min(300px, calc(100vw - 110px)); }
+  #chatlog { max-height: 110px; }
+  /* The log would lie over the coins. */
+  .building:not(.talking) #chatlog { visibility: hidden; }
+}
+
+/* A keyboard on the screen stands where the log was, so that goes up, and ends
+   above the bubble. What else hangs there waits until all is said. */
+@media (pointer: coarse), (max-width: 760px), (max-height: 520px) and (orientation: landscape) {
+  .talking #chat { top: calc(10px + var(--top)); bottom: auto; flex-direction: column-reverse; }
+  .talking #chatlog { max-height: clamp(66px, calc(var(--speech, 210px) - 20px), 240px); }
+  .talking :is(#gamesign, #holds), .building.talking #purse { visibility: hidden; }
+  .talking #speech { width: min(344px, calc(100vw / var(--zoom) - 16px)); }
+  #speech #say, #speech #send, #emotebar button, #emotebar button:is(:hover, :active):not(:disabled) { min-height: 44px; }
+  #speech #send { flex: none; width: 44px; }
+  #emotebar button, #emotebar button:is(:hover, :active):not(:disabled) { flex: 1 1 0; }
+}
+
+/* --- in front of a counter --- */
+
+/* What the pup could answer the trader: bubbles that nobody has said yet, below
+   its feet. */
+#answers { position: fixed; z-index: 1; left: 0; top: 0; zoom: var(--zoom); display: flex; gap: 10px; width: max-content; }
+#answers[hidden] { display: none; }
+#answers button {
+  position: relative; min-height: 38px; padding: 4px 14px 9px; white-space: nowrap; color: var(--ink);
+  border-image: var(--bubble) 8 fill / 16px; animation: puff 0.16s steps(3) backwards;
+}
+#answers button + button { animation-delay: 0.08s; }
+#answers button:is(:hover, :focus-visible) { border-image-source: var(--bubble); color: #b23a63; transform: translateY(-2px); outline: none; }
+#answers button:active:not(:disabled) { padding: 4px 14px 9px; transform: translateY(2px); }
+#answers kbd { height: 24px; min-width: 22px; padding: 0 6px 4px; }
+/* They lean towards the mouth that would say them. */
+#answers button::after {
+  content: ""; position: absolute; top: -6px; right: 22px; width: 12px; height: 8px; background: #fffbf0;
+  clip-path: polygon(0 100%, 100% 100%, 100% 75%, 84% 75%, 84% 25%, 66% 25%, 66% 0, 50% 0, 50% 50%, 16% 50%, 16% 75%, 0 75%);
+}
+#answers button + button::after { right: auto; left: 22px; transform: scaleX(-1); }
+#answers.beside { flex-direction: column; align-items: flex-start; gap: 6px; }
+#answers.beside button::after { display: none; }
+@media (max-width: 760px) and (orientation: portrait) {
+  #answers { flex-direction: column; align-items: center; gap: 6px; }
+  #answers button::after { right: calc(50% - 6px); }
+  #answers button + button::after { display: none; }
+}
+@media (pointer: coarse) { #answers kbd { display: none; } #answers button { min-height: 44px; } }
+/* What the trader says is in its bubble. The log keeps it for later. */
+body:not(.talking) #chatlog .trader { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

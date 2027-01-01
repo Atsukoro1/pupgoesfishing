@@ -3,14 +3,20 @@
 //! finally the light of the hour.
 
 mod curtain;
+pub mod boats;
 pub mod place;
 pub mod plan;
+pub mod room;
 pub mod sample;
+pub mod sleeper;
+mod whale;
 
-use crate::art_decor::{self, Moving};
+use crate::art_decor::{self, Cup, Moving};
 use crate::art_fish;
 use crate::art_hold;
-use crate::art_props::{self, FALL, SLEEPER_CHIMNEY, SLEEPER_NOSE, Sprite, watcher_eye};
+use crate::art_keeper;
+use crate::art_props::{self, FALL, Sprite, smooth, watcher_eye};
+use crate::art_sleeper::{self, CHIMNEY, NOSE};
 use crate::art_pup;
 use crate::art_toys;
 use crate::backdrop::{Backdrop, Painter, Textures, tex, tones};
@@ -20,20 +26,30 @@ use crate::ground::{SHADED, WORLD_H, WORLD_W};
 use crate::light::{around, daylight, lit_by, sky};
 use crate::mood::Mood;
 use crate::pairs::Bgr;
+use crate::theme::{OWN, SIDES, THIRD};
 use place::{Picture, Place, Sprites, Standing};
 use plan::Plan;
+use room::{Chamber, TraderView};
 use pup_shared::isle::NO_FISH;
-use pup_shared::map::{Map, Prop, TILE, Tile, hash};
+use pup_shared::map::land::Realm;
+use pup_shared::map::{MAGIC, Map, NATURE, Prop, TILE, Tile, hash, third};
 use pup_shared::{fish, rules};
+pub use boats::BoatView;
+pub use whale::AnswerView;
+use whale::Pool;
+use sleeper::NapView;
 use std::collections::HashMap;
 
 /// A pup as it appears this frame.
+#[derive(Clone, Copy)]
 pub struct PupView<'a> {
     pub x: i32,
     pub y: i32,
     pub art: &'a Canvas,
     pub sitting: bool,
     pub line: Option<LineView>,
+    /// What was on it before, as long as it is in sight.
+    pub fled: Option<FledView>,
     /// Number of the emote shown over the head.
     pub emote: Option<u8>,
     pub prize: Option<Prize<'a>>,
@@ -49,6 +65,8 @@ pub struct PupView<'a> {
     pub asks: Option<u8>,
     /// It stands in a cage, which is taller than the pup.
     pub caged: bool,
+    /// It sits at the table of the tea house.
+    pub cup: Option<Cup>,
 }
 
 /// A pup in a cage, or on the leash of another one.
@@ -57,8 +75,10 @@ pub struct HoldView {
     pub held: art_hold::End,
     /// The other end of the leash, and its colours.
     pub by: Option<(art_hold::End, [u32; 3])>,
-    /// The front of a cage is drawn after everything up to this row.
+    /// A leash and the front of a cage are drawn after everything up to this
+    /// row, and the back of a cage after this one.
     pub front: i32,
+    pub back: i32,
     /// Milliseconds since it began; below 0 the cage still comes down.
     pub age: i32,
     /// Milliseconds since the cage was opened, 0 if it is closed.
@@ -111,6 +131,7 @@ enum Mover<'a> {
     Pup(&'a PupView<'a>),
     Toy(&'a ToyView),
     Leash(&'a HoldView),
+    Boat(&'a BoatView, &'a [PupView<'a>]),
     /// Half a cage, the back one or the front one.
     Cage(&'a HoldView, bool),
 }
@@ -120,9 +141,10 @@ impl Mover<'_> {
         match self {
             Mover::Pup(p) => p.front,
             Mover::Toy(t) => t.y,
-            Mover::Leash(h) => h.held.y.max(h.by.map_or(0, |b| b.0.y)) + 2,
+            Mover::Boat(b, _) => b.at.1 + 7,
+            Mover::Leash(h) => (h.held.y.max(h.by.map_or(0, |b| b.0.y)) + 2).max(h.front),
             Mover::Cage(h, true) => (h.held.y + 4).max(h.front),
-            Mover::Cage(h, false) => h.held.y - 4,
+            Mover::Cage(h, false) => (h.held.y - 4).max(h.back),
         }
     }
 }
@@ -136,9 +158,67 @@ pub struct LineView {
     pub bobber: (i32, i32),
     /// Rod, handle and bobber colours.
     pub colors: [u32; 3],
-    pub biting: bool,
+    /// It is the player's own, and something bites.
+    pub calls: bool,
+    /// What is known to hang on it.
+    pub fish: Option<FishView>,
     /// Seconds since the cast began.
     pub age: f32,
+}
+
+/// A fish on a line, which drags the float about.
+#[derive(Clone, Copy)]
+pub struct FishView {
+    /// From 0 to 4.
+    pub rarity: u8,
+    /// Half the length of its shadow.
+    pub shadow: u8,
+    /// Seconds since it took the line, and whether from another fish.
+    pub age: f32,
+    pub pulled: bool,
+    /// Hits in the reel since then; each brings it closer.
+    pub hits: u32,
+}
+
+/// A fish that got away.
+#[derive(Clone, Copy)]
+pub struct FledView {
+    pub shadow: u8,
+    /// Seconds since then.
+    pub age: f32,
+    pub from: Tug,
+    /// Away from the pup, one pixel long.
+    pub away: (f32, f32),
+}
+
+/// So long the float is under after something rarer has taken the line, in
+/// seconds, and so long a fish takes to swim out of sight.
+const UNDER: f32 = 0.6;
+const FLEES: f32 = 0.9;
+/// And so long the float takes back to where it was thrown.
+const SLACKENS: f32 = 0.35;
+
+/// Where a float is, how its fish swims, and how well the fish can be seen.
+#[derive(Clone, Copy)]
+pub struct Tug {
+    pub float: (f32, f32),
+    fish: (f32, f32),
+    heading: (f32, f32),
+    strength: f32,
+}
+
+/// A fish that swims around with the float of a pup.
+pub struct StrayView {
+    /// Where the float is, and where the fish in front of it looks.
+    pub at: (f32, f32),
+    pub heading: (f32, f32),
+    pub swims: bool,
+    pub color: u32,
+    pub rarity: u8,
+    /// 0 while the fish is drawn on somebody's line.
+    pub shadow: u8,
+    /// Where it was, where it looked there, and how far that has faded.
+    pub wake: Vec<(f32, f32, (f32, f32), f32)>,
 }
 
 pub struct View {
@@ -160,6 +240,24 @@ pub struct View {
     pub deeds: Vec<DeedView>,
     /// Leashes and cages.
     pub holds: Vec<HoldView>,
+    pub strays: Vec<StrayView>,
+    /// Calls of the star whale.
+    pub answers: Vec<AnswerView>,
+    /// The doors of the harbour that are not shut.
+    pub doors: Vec<DoorView>,
+    /// Milliseconds since somebody rang the bell there.
+    pub bell: Option<i32>,
+    /// Who sells things in the shop where the player is.
+    pub trader: Option<TraderView>,
+}
+
+/// A door before which somebody stands, or from which somebody just left.
+pub struct DoorView {
+    /// Its number, see `art_decor::DOORS`, and where its threshold is.
+    pub number: usize,
+    pub at: (i32, i32),
+    /// From 0.0 to 1.0.
+    pub open: f32,
 }
 
 /// Something two pups do together, for the hearts and sparks over them.
@@ -179,32 +277,41 @@ struct Light {
     color: [i32; 3],
 }
 
-/// The light at one moment, for the cold and the warm side.
+/// The light at one moment, for the cold and the warm side and for the third
+/// island.
 pub struct Hour {
     cold: [i32; 3],
     warm: [i32; 3],
+    own: [i32; 3],
     /// 0.0 by day to 1.0 in the middle of the night.
     pub dark: f32,
 }
 
-/// The moon that lies in the lake.
-pub const MOON: (i32, i32, i32) = (780, 574, 92);
-/// The whale carries a light of its own, a little dimmer than the day.
-const GHOST: [i32; 3] = [226, 232, 256];
-pub const WHALE_EVERY_MS: u64 = 9 * 60 * 1000;
-const WHALE_TAKES_MS: u64 = 150 * 1000;
+/// The moon that lies in the warm lake, in front of the dock.
+pub const MOON: (i32, i32, i32) = (NATURE.0 * TILE + 780, NATURE.1 * TILE + 574, 92);
 
 pub struct Scene {
     /// Where the player is.
     pub place: Place,
-    /// The lake is kept while the player is on an isle.
+    /// The lake is kept while the player is on an isle or in a shop.
     lake: Option<Place>,
+    /// The last shop that the player went into.
+    chamber: Option<Chamber>,
     pub frame: Canvas,
+    /// What the boatkeeper does, if he does not decide that himself.
+    pub keeper: Option<art_keeper::Pose>,
     /// What the building mode shows.
     pub plan: Option<Plan>,
+    /// The boats on the water, and their pictures.
+    pub boats: Vec<BoatView>,
+    hulls: boats::Hulls,
+    /// What the big sleeper does.
+    pub nap: NapView,
     pub sprites: Sprites,
     lilies: Vec<Canvas>,
     whale: Canvas,
+    /// What the whale of stars does to the water in this frame.
+    pool: Option<Pool>,
     /// The fish in tanks and on boards.
     fish: HashMap<u16, Canvas>,
     /// Every kind of ground, for the buttons of the building mode.
@@ -245,18 +352,26 @@ impl Halo {
 }
 
 pub const FOAM: u32 = 0xF4FBF6;
+/// The light of a fish by its rarity.
+const TINTS: [u32; 5] = [0xC9C0D6, 0xA8E38F, 0x8FC4FF, 0xD9A0F5, 0xFFD98A];
 
 impl Scene {
     pub fn new(width: i32, height: i32) -> Self {
         Scene {
             place: Place::new(Map::lake()),
             lake: None,
+            chamber: None,
             frame: Canvas::new(width, height),
+            keeper: None,
             plan: None,
+            boats: Vec::new(),
+            hulls: boats::Hulls::new(),
+            nap: NapView::default(),
             sprites: Sprites::default(),
             walkers: Vec::new(),
             lilies: (0..8).map(art_props::lily).collect(),
             whale: art_props::whale(),
+            pool: None,
             fish: HashMap::new(),
             pieces: Vec::new(),
             noise: Textures::new(),
@@ -274,6 +389,8 @@ impl Scene {
         if self.place.map.is_lake() {
             let isle = Place::new(map);
             self.lake = Some(std::mem::replace(&mut self.place, isle));
+        } else if self.place.map.room().is_some() {
+            self.place = Place::new(map);
         } else {
             self.place.repaint(map);
         }
@@ -307,14 +424,30 @@ impl Scene {
         self.glow = lights(width, height);
     }
 
-    /// How warm a place is, how near the fire and how near the star whale,
-    /// from 0.0 to 1.0. The music follows these.
-    pub fn surroundings(&self, (x, y): (i32, i32), now_ms: u64) -> [f32; 3] {
+    /// How warm a place is, how near the fire, how near the star whale and how
+    /// far in the harbour, from 0.0 to 1.0, and on which side the whale is, from
+    /// -1.0 to 1.0. The music follows these, and turns from one into the other on
+    /// the bridges.
+    pub fn surroundings(&self, (x, y): (i32, i32), now_ms: u64) -> [f32; 5] {
+        let map = &self.place.map;
+        let whale = map.whale(now_ms);
+        let bridge = map.bridges.iter().find(|b| b.holds(x, y)).map(|b| (b.ends, b.at(x as f32, y as f32).0));
+        let (warmth, harbour) = match bridge {
+            Some(([a, Realm::Third], t)) => (a.warmth(), t),
+            Some(([a, b], t)) => (a.warmth() + (b.warmth() - a.warmth()) * t, 0.0),
+            None => (map.warmth(x.div_euclid(TILE), y.div_euclid(TILE)), (map.is_lake() && map.realm(x, y) == Realm::Third) as i32 as f32),
+        };
         let near = |px: i32, py: i32, reach: f32| (1.0 - ((px - x) as f32).hypot((py - y) as f32) / reach).max(0.0);
+        if map.room().is_some() {
+            // The song of the harbour is heard through the walls.
+            return [map.warmth(0, 0), 0.0, 0.0, 1.0, 0.0];
+        }
         [
-            self.place.map.warmth(x.div_euclid(TILE), y.div_euclid(TILE)),
+            warmth,
             self.place.near_fire(near),
-            Self::whale_at(now_ms).map_or(0.0, |w| near(w.0, w.1, 900.0)),
+            whale.map_or(0.0, |w| near(w.x, w.y, 900.0)),
+            harbour,
+            whale.map_or(0.0, |w| ((w.x - x) as f32 / 320.0).clamp(-1.0, 1.0)),
         ]
     }
 
@@ -322,23 +455,34 @@ impl Scene {
     /// beyond the edge of the world.
     pub fn corner(&self, centre: (f32, f32)) -> (f32, f32) {
         let fit = |c: f32, view: i32, world: i32| (c - (view / 2) as f32).clamp(0.0, (world - view).max(0) as f32);
-        (fit(centre.0, self.frame.w, WORLD_W), fit(centre.1, self.frame.h, WORLD_H))
+        (fit(centre.0, self.frame.w, self.place.ground.w), fit(centre.1, self.frame.h, self.place.ground.h))
     }
 
     pub fn render(&mut self, view: &View, pups: &[PupView], toys: &[ToyView]) {
+        if self.place.map.room().is_some() {
+            self.pool = None;
+            return self.render_room(view, pups);
+        }
         let cam = view.corner;
         let hour = Hour::of(view);
+        self.pool = self.place.map.whale(view.now_ms).map(|whale| Pool::new(whale, &hour, view.minute));
         self.draw_ground(cam, view, &hour);
+        self.draw_pool(cam, view, &hour);
         self.draw_fish_shadows(cam, view.clock, &hour);
+        self.draw_followers(cam, view.clock, &hour);
+        self.draw_hooked(cam, view.clock, &hour, pups);
         self.draw_glints(cam, view.clock, &hour);
+        self.draw_mirrored(cam, view.clock, &hour);
+        self.draw_strays(cam, view, &hour);
         self.draw_floating(cam, view.clock);
+        self.draw_keels(cam, view);
         self.draw_ripples(cam, view, pups);
+        self.draw_leaps(cam);
         self.draw_flat(cam, view);
         self.draw_grid(cam, &hour);
         self.draw_mark(cam, view);
-        self.draw_whale(cam, view, true);
         self.draw_standing(cam, view, pups, toys);
-        self.draw_whale(cam, view, false);
+        self.draw_whale(cam, view);
         self.draw_smoke(cam, view.clock);
         self.draw_fog(cam, &hour);
         if self.place.map.is_lake() {
@@ -421,6 +565,9 @@ impl Scene {
                 for sx in (left - cam.0).max(0)..(right - cam.0).min(w) {
                     let color =
                         self.sky_at(sx + cam.0 * 3 / 5, sy + cam.1 * 3 / 5, view.clock as i32, &heavens, night);
+                    // The shadow of a bridge on the clouds.
+                    let dim = self.place.ground.land[self.place.ground.index(sx + cam.0, y)] as i32;
+                    let color = if dim > 0 { mix(color, [0x6A74C0, 0x0C0A24][(night > 128) as usize], dim) } else { color };
                     self.frame.px[from + sx as usize] = LIT | color;
                 }
             }
@@ -444,13 +591,18 @@ impl Scene {
     }
 
     fn water_depth(&self, x: i32, y: i32) -> u8 {
-        let inside = (0..WORLD_W).contains(&x) && (0..WORLD_H).contains(&y);
-        if inside { self.place.ground.depth[(y * WORLD_W + x) as usize] } else { 0 }
+        let ground = &self.place.ground;
+        if ground.has(x, y) { ground.depth[ground.index(x, y)] } else { 0 }
     }
 
+    /// Whether it is as on the warm island: petals and seeds in the air, and no
+    /// snow. So it is on the third one.
     fn is_warm(&self, x: i32, y: i32) -> bool {
-        let (x, y) = (x.clamp(0, WORLD_W - 1), y.clamp(0, WORLD_H - 1));
-        self.place.ground.warm[(y * WORLD_W + x) as usize] > 128
+        self.warm_at(x, y) > 128 || self.warm_at(x, y) == OWN
+    }
+
+    fn warm_at(&self, x: i32, y: i32) -> u8 {
+        self.place.ground.warm[self.place.ground.index(x, y)]
     }
 
     /// Fish gliding under the surface: dark by day, softly glowing at night.
@@ -458,12 +610,16 @@ impl Scene {
         let lake = self.place.map.is_lake();
         // In ponds the fish stay near a place that is known to be water, and
         // so most of the places looked at have none.
-        let count = if lake { 46 } else { 160 };
+        let count = if lake { 380 } else { 160 };
         for n in 0..count {
             let part = |k: i32| hash(n, k, 96) as f32 / u32::MAX as f32;
-            let home = (260.0 + part(1) * 1000.0, 270.0 + part(2) * 520.0);
+            let home = if lake {
+                (part(1) * WORLD_W as f32, part(2) * WORLD_H as f32)
+            } else {
+                (260.0 + part(1) * 1000.0, 270.0 + part(2) * 520.0)
+            };
             let depth = self.water_depth(home.0 as i32, home.1 as i32);
-            if !lake && depth <= 40 {
+            if depth <= if lake { 90 } else { 40 } {
                 continue;
             }
             let t = clock as f32 / (5200.0 + part(3) * 5000.0) + part(4) * 9.0;
@@ -477,35 +633,238 @@ impl Scene {
             let half = if lake && n % 15 == 0 { 17 } else { 4 + (part(7) * 6.0) as i32 };
             let wiggle = (clock as f32 / if half > 12 { 420.0 } else { 160.0 } + part(8) * 6.0).sin();
             let tint = [0x9FF3E4, 0xF7B8DC, 0xBFC2FF][n as usize % 3];
-            let reach = half * 3 / 2 + 2;
-            let (fx, fy) = (x as i32 - cam.0, y as i32 - cam.1);
-            if fx < -reach || fy < -reach || fx > self.frame.w + reach || fy > self.frame.h + reach {
-                continue;
-            }
-            for py in y as i32 - reach..=y as i32 + reach {
-                for px in x as i32 - reach..=x as i32 + reach {
-                    // Position along the body from the nose back, and across it.
-                    let (dx, dy) = (px as f32 - x, py as f32 - y);
-                    let along = -(dx * ux + dy * uy) / half as f32;
-                    let across = dy * ux - dx * uy - wiggle * (along + 1.0) * 0.12 * half as f32;
-                    let thick = match along {
-                        a if a.abs() <= 1.0 => (1.0 - a * a).sqrt() * half as f32 * 0.34 + 0.3,
-                        a if (1.0..1.5).contains(&a) => (a - 0.9) * half as f32 * 0.7,
-                        _ => 0.0,
-                    };
-                    let (fx, fy) = (px - cam.0, py - cam.1);
-                    if across.abs() < thick && self.water_depth(px, py) > 40 && self.frame.solid(fx, fy) {
-                        if hour.dark > 0.35 {
-                            let under = self.frame.get(fx, fy);
-                            let base = if under < OPAQUE { under } else { lit_by(under, hour.cold) };
-                            self.frame.glow(fx, fy, mix(base & 0xFF_FFFF, tint, (hour.dark * 92.0) as i32));
-                        } else {
-                            self.frame.blend(fx, fy, 0x2A2560, 66);
-                        }
+            self.fish_shadow(cam, hour, (x, y), (ux, uy), half, wiggle, (tint, 40, 1.0));
+        }
+        if lake {
+            self.draw_great_ones(cam, clock, hour);
+        }
+    }
+
+    /// What lives in the heart of the harbour lake is large and slow. It comes
+    /// up now and then, and sinks again.
+    fn draw_great_ones(&mut self, cam: (i32, i32), clock: u32, hour: &Hour) {
+        let at = |v: f32, by: i32| (v + by as f32) * TILE as f32;
+        let middle = (at(third::HEART.0, third::ISLAND.at.0), at(third::HEART.1, third::ISLAND.at.1));
+        for (n, half) in [(0, 27), (1, 21), (2, 32)] {
+            let t = clock as f32 / (9000.0 + n as f32 * 2300.0) + n as f32 * 2.1;
+            let seen = ((clock as f32 / (7400.0 + n as f32 * 3100.0) + n as f32 * 1.9).sin() * 1.6 + 0.5).clamp(0.0, 1.0);
+            let (rx, ry) = (72.0 - n as f32 * 12.0, 30.0 - n as f32 * 5.0);
+            let at = (middle.0 + t.sin() * rx, middle.1 + (t * 1.6).cos() * ry);
+            let (vx, vy) = (t.cos() * rx, -(t * 1.6).sin() * 1.6 * ry);
+            let speed = vx.hypot(vy).max(0.01);
+            let wiggle = (clock as f32 / 700.0 + n as f32).sin() * 0.8;
+            self.fish_shadow(cam, hour, at, (vx / speed, vy / speed), half, wiggle, (0x7FA4E4, 150, seen * if hour.dark > 0.35 { 0.5 } else { 1.2 }));
+        }
+    }
+
+    /// The shadow of a fish around a point, seen from above. Of `look` the first
+    /// is how it glows at night, the second how deep the water must be, and the
+    /// third how well it is seen.
+    #[allow(clippy::too_many_arguments)]
+    fn fish_shadow(
+        &mut self, cam: (i32, i32), hour: &Hour, (x, y): (f32, f32), (ux, uy): (f32, f32), half: i32, wiggle: f32, look: (u32, u8, f32),
+    ) {
+        let (tint, deep, strength) = look;
+        let reach = half * 3 / 2 + 2;
+        let (fx, fy) = (x as i32 - cam.0, y as i32 - cam.1);
+        if fx < -reach || fy < -reach || fx > self.frame.w + reach || fy > self.frame.h + reach {
+            return;
+        }
+        for py in y as i32 - reach..=y as i32 + reach {
+            for px in x as i32 - reach..=x as i32 + reach {
+                // Position along the body from the nose back, and across it.
+                let (dx, dy) = (px as f32 - x, py as f32 - y);
+                let along = -(dx * ux + dy * uy) / half as f32;
+                let across = dy * ux - dx * uy - wiggle * (along + 1.0) * 0.12 * half as f32;
+                // The large ones have fins and a strong tail.
+                let (fins, neck) = if half > 18 { ((1.0 - (along + 0.1).abs() * 5.0).max(0.0) * 0.3, 0.1) } else { (0.0, 0.0) };
+                let thick = match along {
+                    a if a.abs() <= 1.0 => ((1.0 - a * a).sqrt() * 0.34 + fins).max(if a > 0.0 { neck } else { 0.0 }) * half as f32 + 0.3,
+                    a if (1.0..1.5).contains(&a) => (a - 0.9) * half as f32 * 0.7,
+                    _ => 0.0,
+                };
+                let (fx, fy) = (px - cam.0, py - cam.1);
+                if across.abs() < thick && self.water_depth(px, py) > deep && self.frame.solid(fx, fy) {
+                    // In the pool of the whale they glow at any time.
+                    let dark = if self.pool.is_some_and(|pool| pool.holds(px, py)) { 1.4 } else { hour.dark };
+                    if half > 18 && deep > 0 && dark <= 0.35 {
+                        // So deep down it is dark already.
+                        self.frame.blend(fx, fy, 0x090A22, (84.0 * strength) as i32);
+                    } else if dark > 0.35 {
+                        let under = self.frame.get(fx, fy);
+                        let base = if under < OPAQUE { under } else { lit_by(under, hour.cold) };
+                        self.frame.glow(fx, fy, mix(base & 0xFF_FFFF, tint, (dark * 92.0 * strength) as i32));
+                    } else {
+                        self.frame.blend(fx, fy, 0x2A2560, (66.0 * strength) as i32);
                     }
                 }
             }
         }
+    }
+
+    /// Where the fish of a line drags its float. It swims in flat circles, the
+    /// wider the rarer it is, as far as there is water.
+    pub fn tug(&self, pup: (i32, i32), bobber: (i32, i32), fish: &FishView) -> Tug {
+        let at = (bobber.0 as f32, bobber.1 as f32);
+        let (dx, dy) = (at.0 - pup.0 as f32, at.1 - pup.1 as f32);
+        let far = dx.hypot(dy).max(1.0);
+        let away = (dx / far, dy / far);
+        // While the float is under, the fish comes in and has it only then.
+        let held = if fish.pulled { (fish.age - UNDER).max(0.0) } else { fish.age };
+        let wide = [3.0, 5.0, 8.0, 11.0, 14.0][fish.rarity.min(4) as usize];
+        let up = if away.1 < 0.0 { -1.0 } else { 1.0 };
+        let wet = |x: f32, y: f32| self.water_depth((at.0 + x) as i32, (at.1 + y) as i32) > 0;
+        let wide = [1.0, 0.5].map(|part| wide * part).into_iter().find(|w| wet(*w, 0.0) && wet(-w, 0.0) && wet(0.0, up * w * 0.7)).unwrap_or(0.0);
+        let turn = held * std::f32::consts::TAU / (1.1 + fish.shadow as f32 * 0.05);
+        let wide = wide * smooth((held / 0.5).min(1.0));
+        let near = (fish.hits.min(4) * 3) as f32;
+        let near = if wet(-away.0 * near, -away.1 * near) { near } else { 0.0 };
+        let drag = (turn.sin() * wide - away.0 * near, up * (1.0 - turn.cos()) * wide * 0.35 - away.1 * near);
+        let float = (at.0 + drag.0, at.1 + drag.1);
+        // It glides in from the deep and then turns with the float.
+        let comes = smooth((fish.age / 0.5).min(1.0));
+        let (sx, sy) = (turn.cos(), up * turn.sin() * 0.35);
+        let heading = (sx * comes - away.0 * (1.0 - comes) * 1.1, sy * comes - away.1 * (1.0 - comes) * 1.1);
+        let long = heading.0.hypot(heading.1).max(0.01);
+        let back = (1.0 - comes) * 34.0;
+        Tug {
+            float,
+            fish: (float.0 + away.0 * back, float.1 + away.1 * back + 3.0),
+            heading: (heading.0 / long, heading.1 / long),
+            strength: comes,
+        }
+    }
+
+    /// What hangs on the lines, and what just got away from them.
+    fn draw_hooked(&mut self, cam: (i32, i32), clock: u32, hour: &Hour, pups: &[PupView]) {
+        for p in pups {
+            if let Some(f) = p.fled.filter(|f| f.shadow > 0 && (0.0..FLEES).contains(&f.age)) {
+                let t = f.age / FLEES;
+                let far = t * t * 90.0;
+                let at = (f.from.fish.0 + f.away.0 * far, f.from.fish.1 + f.away.1 * far);
+                // It turns away first.
+                let turned = smooth((t * 4.0).min(1.0));
+                let (was, to) = (f.from.heading, f.away);
+                let (hx, hy) = (was.0 + (to.0 * 1.1 - was.0) * turned, was.1 + (to.1 * 1.1 - was.1) * turned);
+                let long = hx.hypot(hy).max(0.01);
+                let wiggle = (clock as f32 / 60.0).sin() * 1.6;
+                self.fish_shadow(cam, hour, at, (hx / long, hy / long), f.shadow as i32, wiggle, (TINTS[0], 0, 2.2 * f.from.strength * (1.0 - t)));
+            }
+            let Some((line, fish)) = p.line.filter(|l| l.age >= FLIGHT).and_then(|l| Some((l, l.fish?))) else { continue };
+            let tug = self.tug((p.x, p.y), line.bobber, &fish);
+            let wiggle = (clock as f32 / (60.0 + fish.shadow as f32 * 9.0)).sin() * 1.3;
+            self.known_fish(cam, clock, hour, (fish.rarity, fish.shadow), tug.fish, tug.heading, wiggle, tug.strength);
+        }
+    }
+
+    /// A fish whose rarity can be seen: something rare has a light around it.
+    #[allow(clippy::too_many_arguments)]
+    fn known_fish(
+        &mut self, cam: (i32, i32), clock: u32, hour: &Hour, (rarity, shadow): (u8, u8), at: (f32, f32), heading: (f32, f32), wiggle: f32, strength: f32,
+    ) {
+        let tint = TINTS[rarity.min(4) as usize];
+        let (x, y) = (at.0 as i32, at.1 as i32);
+        let (wide, tall) = (shadow as i32 * 3 / 2 + 12, shadow as i32 * 4 / 5 + 10);
+        let (sx, sy) = (x - cam.0, y - cam.1);
+        if sx < -wide || sy < -tall || sx > self.frame.w + wide || sy > self.frame.h + tall {
+            return;
+        }
+        if rarity >= 2 {
+            let pulse = 0.8 + (clock as f32 / 300.0).sin() * 0.2;
+            for py in -tall..=tall {
+                for px in -wide..=wide {
+                    let r = (px as f32 / wide as f32).hypot(py as f32 / tall as f32);
+                    let (fx, fy) = (sx + px, sy + py);
+                    if r < 1.0 && self.water_depth(x + px, y + py) > 0 && self.frame.solid(fx, fy) {
+                        // Two steps of light, woven into each other.
+                        let light = (1.0 - r) * 3.0 + if (px + py) & 1 == 0 { 0.25 } else { -0.25 };
+                        self.frame.blend(fx, fy, tint, (light.round().clamp(0.0, 3.0) * 58.0 * pulse * strength) as i32);
+                    }
+                }
+            }
+        }
+        self.fish_shadow(cam, hour, at, heading, shadow as i32, wiggle, (tint, 0, 2.2 * strength));
+    }
+
+    /// Floats that fish drag around, with their wakes.
+    fn draw_strays(&mut self, cam: (i32, i32), view: &View, hour: &Hour) {
+        let clock = view.clock;
+        for (n, s) in view.strays.iter().enumerate() {
+            // Two lines of foam that part and fade.
+            for (i, &(x, y, (hx, hy), age)) in s.wake.iter().enumerate() {
+                let (sx, sy) = (x - cam.0 as f32, y - cam.1 as f32);
+                if sx < -12.0 || sy < -12.0 || sx > self.frame.w as f32 + 12.0 || sy > self.frame.h as f32 + 12.0 {
+                    continue;
+                }
+                let wide = 1.5 + age * 8.0;
+                let strength = ((1.0 - age).max(0.0) * 190.0) as i32;
+                for side in [-wide, wide] {
+                    // Broken into short strokes, as all light on these waves.
+                    if (i as i32 + side as i32).rem_euclid(5) == 4 {
+                        continue;
+                    }
+                    let (px, py) = ((x - hy * side) as i32, (y + hx * side * 0.7) as i32);
+                    if self.water_depth(px, py) > 0 {
+                        self.frame.blend(px - cam.0, py - cam.1, FOAM, strength);
+                        self.frame.blend(px + 1 - cam.0, py - cam.1, FOAM, strength / 2);
+                    }
+                }
+            }
+            if s.shadow > 0 {
+                let ahead = (s.shadow + 5) as f32;
+                let fish = (s.at.0 + s.heading.0 * ahead, s.at.1 + s.heading.1 * ahead + 2.0);
+                let pace = if s.swims { 70.0 } else { 130.0 };
+                let wiggle = (clock as f32 / (pace + s.shadow as f32 * 9.0)).sin() * if s.swims { 1.2 } else { 0.6 };
+                self.known_fish(cam, clock, hour, (s.rarity, s.shadow), fish, s.heading, wiggle, 1.0);
+            }
+            let (x, y) = (s.at.0.round() as i32, s.at.1.round() as i32);
+            if self.water_depth(x, y) == 0 {
+                continue;
+            }
+            if !s.swims {
+                for late in [0, 1200] {
+                    let t = ((clock + late + n as u32 * 700) % 2400) as f32 / 2400.0;
+                    self.ring(cam, x, y + 1, 2.0 + t * 9.0, ((1.0 - t) * 150.0) as i32);
+                }
+            }
+            let (bx, by) = (x - cam.0, y - cam.1 + ((clock as f32 / 420.0 + n as f32).sin() * 0.9).round() as i32);
+            self.float(bx, by, s.color);
+            self.frame.blend(bx - 1, by, 0x123049, 110);
+            self.frame.blend(bx, by, 0x123049, 110);
+            self.frame.blend(bx + 1, by, 0x123049, 110);
+            // It flashes now and then, so that it is found on a small screen.
+            let flash = (clock / 90 + n as u32 * 9) % 24;
+            if flash < 4 {
+                let long = if flash == 1 || flash == 2 { 2 } else { 1 };
+                for d in -long..=long {
+                    self.frame.glow(bx + d, by - 5, FOAM);
+                    self.frame.glow(bx, by - 5 + d, FOAM);
+                }
+            }
+        }
+    }
+
+    /// The float of a line, with its foot on the water.
+    fn float(&mut self, bx: i32, y: i32, color: u32) {
+        self.frame.rect(bx - 1, y - 4, 3, 2, color);
+        self.frame.rect(bx - 1, y - 2, 3, 2, 0xFFFDF4);
+        self.frame.set(bx - 1, y - 4, shade(color, 124));
+        self.frame.set(bx, y - 5, shade(color, 60));
+    }
+
+    /// Where the float of a line is, in the world.
+    fn float_of(&self, p: &PupView, line: &LineView) -> (i32, i32) {
+        let (x, y) = line.bobber;
+        let float = if let Some(fish) = &line.fish {
+            self.tug((p.x, p.y), (x, y), fish).float
+        } else if let Some(f) = p.fled.filter(|f| (0.0..SLACKENS).contains(&f.age)) {
+            let t = smooth(f.age / SLACKENS);
+            let (fx, fy) = f.from.float;
+            (fx + (x as f32 - fx) * t, fy + (y as f32 - fy) * t)
+        } else {
+            return (x, y);
+        };
+        (float.0.round() as i32, float.1.round() as i32)
     }
 
     /// Light on the waves: short flat strokes that grow and shrink again, in
@@ -535,7 +894,7 @@ impl Scene {
                     let (px, py) = (x + dx, y + dy);
                     let (fx, fy) = (px - cam.0, py - cam.1);
                     let open = self.water_depth(px, py) > 20
-                        && self.place.ground.land[(py * WORLD_W + px) as usize] != SHADED;
+                        && self.place.ground.land[self.place.ground.index(px, py)] != SHADED;
                     if half == 0 || !open || !self.frame.solid(fx, fy) {
                         continue;
                     }
@@ -543,7 +902,7 @@ impl Scene {
                     let lit = mix(under & 0xFF_FFFF, FOAM, strength);
                     if under < OPAQUE || night > 0 {
                         let tint = if self.is_warm(px, py) { 0xFFD2E4 } else { 0xA6F4F2 };
-                        let base = if under < OPAQUE { under } else { lit_by(lit, hour.at(self.place.ground.warm[(py * WORLD_W + px) as usize] as i32)) };
+                        let base = if under < OPAQUE { under } else { lit_by(lit, hour.at(self.warm_at(px, py) as i32)) };
                         self.frame.glow(fx, fy, mix(base & 0xFF_FFFF, tint, night * strength / 116));
                     } else {
                         self.frame.set(fx, fy, lit);
@@ -551,6 +910,50 @@ impl Scene {
                 }
             }
         }
+    }
+
+    /// Lanterns in the dark water of the harbour: strokes of gold that the
+    /// waves pull apart.
+    fn draw_mirrored(&mut self, cam: (i32, i32), clock: u32, hour: &Hour) {
+        let mirrored = std::mem::take(&mut self.place.mirrored);
+        let t = clock as f32 / 620.0;
+        let boats = self.boat_mirrors();
+        for &(x, y, half) in mirrored.iter().chain(&boats) {
+            let long = 15 + half * 2;
+            let (sx, sy) = (x - cam.0, y - cam.1);
+            if sx < -20 || sy < -40 || sx > self.frame.w + 20 || sy > self.frame.h + 40 {
+                continue;
+            }
+            for dy in -long..=long {
+                let near = 1.0 - (dy as f32 / long as f32).abs();
+                // Flat strokes, some of them missing where a wave turns away.
+                let r = hash(x, dy.div_euclid(2), 153) as i32 & 0xFFFF;
+                let wave = (t + r as f32 * 0.01).sin();
+                if (dy + (t * 1.5) as i32).rem_euclid(4) == 3 || (near < 0.55 && wave < -0.5) {
+                    continue;
+                }
+                let wide = (half as f32 * (near * 1.3).min(1.0) + wave * 1.5).round() as i32;
+                let aside = ((dy as f32 * 0.5 + t).sin() * 1.1 + (r % 3 - 1) as f32 * (1.0 - near) * 2.0).round() as i32;
+                for dx in -wide..=wide {
+                    let (px, py) = (x + dx + aside, y + dy);
+                    let (fx, fy) = (px - cam.0, py - cam.1);
+                    let under = self.frame.get(fx, fy);
+                    if self.water_depth(px, py) < 8 || under == 0 {
+                        continue;
+                    }
+                    let inner = dx.abs() * 2 < wide && near > 0.3;
+                    let strength = 50 + (near * 120.0) as i32 + if inner { 40 } else { 0 };
+                    let gold = if inner { 0xFFD890 } else { 0xF79A58 };
+                    if hour.dark > 0.05 && under >= OPAQUE {
+                        let base = lit_by(under & 0xFF_FFFF, hour.at(OWN as i32));
+                        self.frame.glow(fx, fy, mix(base, gold, strength));
+                    } else {
+                        self.frame.blend(fx, fy, gold, strength * 3 / 4);
+                    }
+                }
+            }
+        }
+        self.place.mirrored = mirrored;
     }
 
     fn draw_floating(&mut self, cam: (i32, i32), clock: u32) {
@@ -579,11 +982,17 @@ impl Scene {
             }
             let Some(line) = p.line.filter(|l| l.age >= FLIGHT) else { continue };
             self.splash(cam, line.bobber, line.age - FLIGHT);
-            let span = if line.biting { 500 } else { 2400 };
+            let at = self.float_of(p, &line);
+            let biting = line.calls || line.fish.is_some();
+            if let Some(fish) = line.fish.filter(|f| f.pulled) {
+                self.splash(cam, at, fish.age);
+                self.splash(cam, at, fish.age - UNDER);
+            }
+            let span = if biting { 500 } else { 2400 };
             for k in 0..2 {
                 let t = ((view.clock + k * span / 2) % span) as f32 / span as f32;
-                let reach = if line.biting { 13.0 } else { 9.0 };
-                self.ring(cam, line.bobber.0, line.bobber.1 + 1, 2.0 + t * reach, ((1.0 - t) * 190.0) as i32);
+                let reach = if biting { 13.0 } else { 9.0 };
+                self.ring(cam, at.0, at.1 + 1, 2.0 + t * reach, ((1.0 - t) * 190.0) as i32);
             }
         }
         let drops = (view.rain * 90.0) as i32;
@@ -637,7 +1046,11 @@ impl Scene {
 
     fn draw_standing(&mut self, cam: (i32, i32), view: &View, pups: &[PupView], toys: &[ToyView]) {
         self.walkers.clear();
-        let mut order: Vec<Mover> = toys.iter().map(Mover::Toy).chain(pups.iter().map(Mover::Pup)).collect();
+        let boats = std::mem::take(&mut self.boats);
+        // Whoever sits in a boat is drawn with it.
+        let ashore = pups.iter().enumerate().filter(|(n, _)| !boats.iter().any(|b| b.sitters.contains(n)));
+        let mut order: Vec<Mover> = toys.iter().map(Mover::Toy).chain(ashore.map(|(_, p)| Mover::Pup(p))).collect();
+        order.extend(boats.iter().map(|b| Mover::Boat(b, pups)));
         for hold in &view.holds {
             if hold.cage {
                 order.extend([Mover::Cage(hold, false), Mover::Cage(hold, true)]);
@@ -663,6 +1076,7 @@ impl Scene {
             self.draw_mover(cam, view, m);
         }
         self.place.standing = standing;
+        self.boats = boats;
         self.each_walker_pixel(|p, now| *p = if *p == now { now } else { 0 });
     }
 
@@ -689,6 +1103,7 @@ impl Scene {
     fn draw_mover(&mut self, cam: (i32, i32), view: &View, mover: Mover) {
         match mover {
             Mover::Leash(h) => self.draw_leash(cam, h),
+            Mover::Boat(b, pups) => self.draw_boat(cam, view, b, pups),
             Mover::Cage(h, front) => self.draw_cage(cam, h, front),
             Mover::Pup(p) => match p.between {
                 Some(part) => self.draw_walker(cam, view, p, part),
@@ -754,16 +1169,32 @@ impl Scene {
     }
 
     fn draw_prop(&mut self, cam: (i32, i32), view: &View, it: &Standing) {
+        // The boatkeeper is never quite still.
+        let posed;
+        let it = if it.kind() == Some(Prop::Boatkeeper) {
+            let near = view.me.is_some_and(|(x, y)| (x - it.x).abs() < 44 && (y - it.y).abs() < 36);
+            let pose = self.keeper.unwrap_or_else(|| art_keeper::pose_at(view.clock, near));
+            posed = Standing { picture: Picture::Thing(Prop::Boatkeeper, pose as u8), ..*it };
+            &posed
+        } else {
+            it
+        };
         let (sx, sy) = (it.x - cam.0, it.y - cam.1);
         let mut sprites = std::mem::take(&mut self.sprites);
-        let s = sprites.get(it.picture);
+        // What was never drawn cannot be clicked, so the usual picture is needed
+        // as well.
+        let mut s = sprites.get(it.picture);
+        let sleeper = it.kind() == Some(Prop::Sleeper);
+        if sleeper && self.nap.shape != art_sleeper::Pose::default() {
+            s = sprites.get(Picture::Sleeper(self.nap.shape));
+        }
         if s.shadow > 0 && !it.kind().is_some_and(Prop::is_flat) {
             self.shadow(sx + s.shadow / 5, sy - 1, s.shadow);
         }
         // See-through while the player stands behind it, or two pups who kiss.
         let pairs = view.deeds.iter().flat_map(|d| [d.a, d.b]).map(|(x, y)| (x, y + 13));
-        let faded = self.plan.is_none() && view.me.into_iter().chain(pairs).any(|feet| hides(it, s, feet));
-        let breeze = Breeze::over(it, s, view);
+        let faded = self.plan.is_none() && view.me.into_iter().chain(pairs).any(|feet| hides(it, s, feet) && !(sleeper && at_ear(it, feet)));
+        let breeze = Breeze { swing: self.swing_of(it), ..Breeze::over(it, s, view) };
         if faded {
             self.see_through(|frame| each_pixel(s, it, cam, &breeze, |x, y, p| frame.blend(x, y, p & 0xFF_FFFF, 96)));
         } else {
@@ -776,6 +1207,7 @@ impl Scene {
         match it.kind() {
             Some(Prop::Fire) => self.draw_flames(sx, sy - 11, view),
             Some(Prop::Watcher) => self.draw_eye(cam, view, it),
+            Some(Prop::Sleeper) => self.draw_petals(sx, sy),
             Some(Prop::Islet) if it.look() == 3 => {
                 self.draw_fall(sx + if it.flip { -FALL.0 } else { FALL.0 }, sy + FALL.1 + breeze.lift, view.clock);
             }
@@ -784,7 +1216,18 @@ impl Scene {
                 self.ring(cam, it.x, it.y - 1, 25.0 + sway * 2.0, 110);
                 self.ring(cam, it.x, it.y - 1, 31.0 - sway * 2.0, 60);
             }
-            _ if !faded => self.draw_what_moves(cam, view, it),
+            Some(Prop::WaterLight) => {
+                let sway = (view.clock as f32 / 1500.0 + it.x as f32).sin();
+                self.ring(cam, it.x, it.y - 1, 13.0 + sway * 1.5, 80);
+            }
+            Some(Prop::Rowboat) => {
+                let sway = (view.clock as f32 / 1700.0 + 1.0).sin();
+                self.ring(cam, it.x - 4, it.y - 2, 29.0 + sway * 2.0, 90);
+            }
+            _ if !faded => {
+                self.draw_what_moves(cam, view, it);
+                self.draw_harbour((sx, sy), view, it, s);
+            }
             _ => {}
         }
         self.sprites = sprites;
@@ -799,14 +1242,25 @@ impl Scene {
         art_decor::draw_moving(&mut self.frame, kind, it.look(), &Moving { foot, flip: it.flip, clock: view.clock, fish });
     }
 
+    /// An open door of the harbour, and its bell while it rings.
+    fn draw_harbour(&mut self, foot: (i32, i32), view: &View, it: &Standing, s: &Sprite) {
+        let Some(number) = it.kind().and_then(|kind| art_decor::door_of(kind, it.look())) else { return };
+        if let Some(door) = view.doors.iter().find(|d| d.number == number) {
+            art_decor::draw_open(&mut self.frame, s, number, foot, door.open);
+            self.see_through(|frame| art_decor::light_before(frame, number, foot, door.open));
+        }
+        if let Some(age) = view.bell.filter(|_| number == art_decor::TOWER) {
+            art_decor::draw_bell(&mut self.frame, foot, age);
+        }
+    }
+
     /// Blades of the ground itself grow over the feet.
     fn grow_over(&mut self, cam: (i32, i32), it: &Standing, s: &Sprite) {
         let foot = if it.flip { s.art.w - 1 - s.foot.0 } else { s.foot.0 };
         for &(col, row) in &s.roots {
             let wx = it.x - foot + if it.flip { s.art.w - 1 - col } else { col };
             let wy = it.y - s.foot.1 + row;
-            let soil = (wy + 2).clamp(0, WORLD_H - 1) * WORLD_W + wx.clamp(0, WORLD_W - 1);
-            let soil = self.place.ground.land[soil as usize];
+            let soil = self.place.ground.land[self.place.ground.index(wx, wy + 2)];
             let wild = matches!(self.place.map.tile_at(wx, wy + 2), Tile::Moss | Tile::Bloom);
             if soil < OPAQUE || !wild {
                 continue;
@@ -921,17 +1375,25 @@ impl Scene {
         if let Some(line) = p.line.filter(|_| !behind) {
             self.draw_line(cam, view.clock, p, line);
         }
+        if let Some(cup) = &p.cup {
+            art_decor::draw_cup(&mut self.frame, (x, y - p.lift), cup, view.clock);
+        }
     }
 
     fn draw_line(&mut self, cam: (i32, i32), clock: u32, p: &PupView, line: LineView) {
         let [rod, handle, float] = line.colors;
-        let (bx, by) = (line.bobber.0 - cam.0, line.bobber.1 - cam.1);
+        let at = self.float_of(p, &line);
+        let (bx, by) = (at.0 - cam.0, at.1 - cam.1);
+        let biting = line.calls || line.fish.is_some();
+        let under = line.fish.is_some_and(|f| f.pulled && f.age < UNDER);
         let (px, py) = (p.x - cam.0, p.y - cam.1 - p.lift);
         let (dx, dy) = ((bx - px) as f32, (by - py) as f32);
         let far = (dx * dx + dy * dy).sqrt().max(1.0);
         let (ux, uy) = (dx / far, dy / far);
         let hand = (px + (ux * 7.0) as i32, py - if p.sitting { 7 } else { 9 } + (uy * 2.0) as i32);
-        let tug = if line.biting { (clock as i32 / 70) % 2 * 2 } else { 0 };
+        // The larger the fish, the lower it bends the rod.
+        let bend = line.fish.map_or(0, |f| f.shadow as i32 / 3);
+        let tug = if biting { (clock as i32 / 70) % 2 * 2 + bend } else { 0 };
         // The rod swings back over the shoulder before it throws.
         let flying = (line.age / FLIGHT).clamp(0.0, 1.0);
         let swing = ((flying - 0.1) * 3.0).clamp(-0.3, 1.0);
@@ -951,7 +1413,7 @@ impl Scene {
         };
 
         // The line hangs in a curve, tight during a bite.
-        let sag = if line.biting { 1.0 } else { 7.0 * air };
+        let sag = if biting { 1.0 } else { 7.0 * air };
         let steps = far as i32 + 10;
         for i in 0..=steps {
             let t = i as f32 / steps as f32;
@@ -961,16 +1423,16 @@ impl Scene {
         }
         let dip = if air < 1.0 {
             0
-        } else if line.biting {
+        } else if biting {
             (clock as i32 / 90) % 3
         } else {
             ((clock as f32 / 520.0 + p.x as f32).sin() * 0.9).round() as i32
         };
+        if under {
+            return;
+        }
         let y = by + dip;
-        self.frame.rect(bx - 1, y - 4, 3, 2, float);
-        self.frame.rect(bx - 1, y - 2, 3, 2, 0xFFFDF4);
-        self.frame.set(bx - 1, y - 4, shade(float, 124));
-        self.frame.set(bx, y - 5, shade(float, 60));
+        self.float(bx, y, float);
         if air < 1.0 {
             return;
         }
@@ -979,60 +1441,13 @@ impl Scene {
         self.frame.blend(bx + 1, y, 0x123049, 110);
     }
 
-    /// Where the whale of stars is, and whether it swims to the left. It
-    /// crosses the sky now and then, at the same moment for everybody.
-    pub fn whale_at(now_ms: u64) -> Option<(i32, i32, bool)> {
-        let (turn, into) = (now_ms / WHALE_EVERY_MS, now_ms % WHALE_EVERY_MS);
-        if into > WHALE_TAKES_MS {
-            return None;
-        }
-        let r = hash(turn as i32, 0, 105) as i32 & 0xFFFF;
-        let leftwards = r % 2 == 1;
-        let t = into as f32 / WHALE_TAKES_MS as f32;
-        let along = (t * (WORLD_W + 440) as f32) as i32 - 220;
-        let x = if leftwards { WORLD_W - along } else { along };
-        Some((x, 300 + r / 2 % 480 + ((t * 9.0).sin() * 34.0) as i32, leftwards))
-    }
-
-    fn draw_whale(&mut self, cam: (i32, i32), view: &View, shadow: bool) {
-        let Some((x, y, leftwards)) = Self::whale_at(view.now_ms) else {
-            return;
-        };
-        let swim = view.clock as f32 / 900.0;
-        for col in 0..self.whale.w {
-            let tail = 1.0 - col as f32 / self.whale.w as f32;
-            let bend = ((swim - col as f32 * 0.016).sin() * tail * tail * 11.0) as i32;
-            let px = x - cam.0 + if leftwards { self.whale.w / 2 - col } else { col - self.whale.w / 2 };
-            if !(0..self.frame.w).contains(&px) {
-                continue;
-            }
-            for row in 0..self.whale.h {
-                let p = self.whale.get(col, row);
-                if p < LIT {
-                    continue;
-                }
-                let py = y - cam.1 + row + bend - self.whale.h / 2;
-                if shadow {
-                    let (gx, gy) = (px, y - cam.1 + 130 + (row + bend) / 2);
-                    if (gx + gy) & 1 == 0 && self.frame.get(gx, gy) >= OPAQUE {
-                        self.frame.blend(gx, gy, 0x1E1A4E, 80);
-                    }
-                } else if p < OPAQUE {
-                    self.frame.glow(px, py, p);
-                } else if self.frame.solid(px, py) {
-                    self.shimmer(px, py, lit_by(p, GHOST), 196);
-                }
-            }
-        }
-    }
-
-    /// Jellyfish that swim through the air of the cold side.
+    /// Jellyfish that swim through the air of the magic island.
     fn draw_jellies(&mut self, cam: (i32, i32), clock: u32) {
-        for n in 0..9 {
+        for n in 0..14 {
             let part = |k: i32| hash(n, k, 106) as f32 / u32::MAX as f32;
             let t = clock as f32 / (9000.0 + part(1) * 7000.0) + part(2) * 7.0;
-            let x = 620.0 + part(3) * 780.0 + t.sin() * 70.0;
-            let y = 90.0 + part(4) * 480.0 + (t * 1.3).cos() * 40.0;
+            let x = (MAGIC.0 * TILE) as f32 + 520.0 + part(3) * 1080.0 + t.sin() * 70.0;
+            let y = (MAGIC.1 * TILE) as f32 + 90.0 + part(4) * 520.0 + (t * 1.3).cos() * 40.0;
             let (x, y) = (x as i32, y as i32);
             if self.is_warm(x, y) {
                 continue;
@@ -1072,7 +1487,7 @@ impl Scene {
     }
 
     fn draw_smoke(&mut self, cam: (i32, i32), clock: u32) {
-        let chimney = self.place.sleeper.map(|s| (s.0 + SLEEPER_CHIMNEY.0, s.1 + SLEEPER_CHIMNEY.1, 3.6));
+        let chimney = self.place.sleeper.map(|s| (s.0 + CHIMNEY.0, s.1 + CHIMNEY.1, 3.6));
         let mut sources: Vec<(i32, i32, f32)> = chimney.into_iter().collect();
         sources.extend(self.place.fires.iter().map(|f| (f.0, f.1 - 32, 2.0)));
         for (x, y, size) in sources {
@@ -1092,14 +1507,15 @@ impl Scene {
                 }
             }
         }
-        let Some((hx, hy)) = self.place.sleeper else { return };
+        self.draw_puffs(cam);
+        let Some((hx, hy)) = self.place.sleeper.filter(|_| !self.nap.awake) else { return };
         // The sleeper dreams.
         for n in 0..3 {
             let life = 5400;
             let age = (clock as i32 + n * life / 3) % life;
             let size = 3 + age / 1500;
-            let x = hx + SLEEPER_NOSE.0 + age / 260 + ((age as f32 / 700.0).sin() * 3.0) as i32 - cam.0;
-            let y = hy + SLEEPER_NOSE.1 - age / 110 - cam.1;
+            let x = hx + NOSE.0 + age / 260 + ((age as f32 / 700.0).sin() * 3.0) as i32 - cam.0;
+            let y = hy + NOSE.1 - age / 110 - cam.1;
             if age > life - 500 && age / 60 % 2 == 0 {
                 continue;
             }
@@ -1113,13 +1529,21 @@ impl Scene {
 
     fn draw_fog(&mut self, cam: (i32, i32), hour: &Hour) {
         let w = self.frame.w as usize;
+        let ground = &self.place.ground;
         for (sy, row) in self.frame.px.chunks_exact_mut(w).enumerate() {
             let y = sy as i32 + cam.1;
+            let first = (y * ground.w + cam.0) as usize;
+            // The clouds between the islands stay as they are.
+            let pool = self.pool.filter(|pool| pool.crosses(y));
             let mut x = 0;
             for part in self.backdrop.mist(y) {
                 for (p, &thick) in row[x..].iter_mut().zip(part) {
+                    let thick = match pool {
+                        Some(pool) if ground.depth[first + x] > 0 && pool.holds(x as i32 + cam.0, y) => thick / 3,
+                        _ => thick,
+                    };
                     if thick > 0 {
-                        let warm = self.place.ground.warm[(y * WORLD_W + cam.0) as usize + x] as i32;
+                        let warm = ground.warm[first + x] as i32;
                         *p = misty(*p, thick as i32, warm, hour);
                     }
                     x += 1;
@@ -1134,7 +1558,8 @@ impl Scene {
             let (x, y) = self.wander(cam, view.clock, n, (0.010, 0.006), 100);
             let (wx, wy) = (x + cam.0, y + cam.1);
             if n < 26 && self.is_warm(wx, wy) {
-                let color = [0xFFC9D2, 0xFFF1DC, 0xFFE08E][n as usize % 3];
+                let own = self.warm_at(wx, wy) == OWN;
+                let color = if own { THIRD.drifts } else { [0xFFC9D2, 0xFFF1DC, 0xFFE08E] }[n as usize % 3];
                 self.frame.set(x, y, color);
                 if (view.clock / 260 + n as u32) % 3 != 0 {
                     self.frame.set(x + 1, y, shade(color, 86));
@@ -1171,7 +1596,7 @@ impl Scene {
         for (sy, row) in self.glow.chunks_exact_mut(w).enumerate() {
             let mut glow = row.iter_mut();
             for part in self.backdrop.tone(sy as i32 + cam.1) {
-                part.iter().zip(&mut glow).for_each(|(&t, g)| *g = tones[t as usize & 31]);
+                part.iter().zip(&mut glow).for_each(|(&t, g)| *g = tones[t as usize % (SIDES * 2)]);
             }
         }
 
@@ -1192,13 +1617,25 @@ impl Scene {
                 .collect();
             for line in pups.iter().filter_map(|p| p.line) {
                 let (x, y) = line.bobber;
-                lights.push(Light { x, y, radius: 17, color: [120, 96, 70] });
+                let radius = if line.fish.is_some_and(|f| f.rarity >= 2) { 30 } else { 17 };
+                lights.push(Light { x, y, radius, color: [120, 96, 70] });
             }
+            lights.extend(view.strays.iter().map(|s| {
+                let (x, y) = (s.at.0 as i32, s.at.1 as i32);
+                Light { x, y, radius: 34, color: [120, 96, 70] }
+            }));
+            lights.extend(self.boat_lights());
+            lights.extend(view.doors.iter().map(|d| {
+                let color = [104.0, 66.0, 34.0].map(|c| (c * d.open) as i32);
+                Light { x: d.at.0, y: d.at.1 - 6, radius: 60, color }
+            }));
             // Pups stay easy to see in the dark.
             lights.extend(pups.iter().map(|p| Light { x: p.x, y: p.y - 16, radius: 36, color: [92, 84, 96] }));
             lights.extend(toys.iter().map(|t| Light { x: t.x, y: t.y - 10, radius: 44, color: [150, 120, 92] }));
             for l in &mut lights {
-                l.color = l.color.map(|c| (c as f32 * hour.dark) as i32);
+                // In the harbour they are lit before all others.
+                let strength = if self.warm_at(l.x, l.y) == OWN { (hour.dark * 1.9).min(1.0) } else { hour.dark };
+                l.color = l.color.map(|c| (c as f32 * strength) as i32);
             }
             lights.iter().for_each(|l| self.shine(cam, l));
             self.draw_fireflies(cam, view, hour.dark);
@@ -1239,8 +1676,7 @@ impl Scene {
             let (x, y) = self.wander(cam, view.clock, n, (0.003, -0.002), 102);
             let blink = (view.clock as f32 / 700.0 + n as f32 * 2.3).sin();
             let (wx, wy) = (x + cam.0, y + cam.1);
-            let inside = (0..WORLD_W).contains(&wx) && (0..WORLD_H).contains(&wy);
-            if blink < -0.1 || !inside || self.water_depth(wx, wy) > 90 {
+            if blink < -0.1 || !self.place.ground.has(wx, wy) || self.water_depth(wx, wy) > 90 {
                 continue;
             }
             let (color, body) =
@@ -1273,7 +1709,7 @@ impl Scene {
                     }
                 }
                 self.frame.draw(fish, px - fish.w / 2, py - fish.h / 2, jump < 1.0 && fx > x);
-            } else if p.line.is_some_and(|l| l.biting) {
+            } else if p.line.is_some_and(|l| l.calls) {
                 let hop = (view.clock as i32 / 90 % 4 - 2).abs();
                 self.bubble(x, y - 4 - hop, 4);
             } else if let Some(n) = p.emote {
@@ -1356,7 +1792,7 @@ impl Scene {
 /// Whether something in front of these feet hides who stands there.
 fn hides(it: &Standing, s: &Sprite, (x, y): (i32, i32)) -> bool {
     let (tall, reach) = match it.picture {
-        Picture::Thing(Prop::Islet | Prop::Rib, _) | Picture::Reeds(_) => return false,
+        Picture::Thing(Prop::Islet | Prop::Rib | Prop::Post | Prop::LanternLine | Prop::Rowboat | Prop::WaterLight | Prop::Boatkeeper, _) | Picture::Reeds(_) | Picture::Rope(..) => return false,
         // Low fences hide nobody, and beside the pup some more of a high wall
         // opens, or it would only be seen through a slit.
         Picture::Wall(..) if s.foot.1 < 25 => return false,
@@ -1367,10 +1803,22 @@ fn hides(it: &Standing, s: &Sprite, (x, y): (i32, i32)) -> bool {
     y < it.y - 4 && y - 8 > it.y - tall && (x - it.x).abs() < reach
 }
 
+/// Whether a pup stands where it scratches the sleeper, in front of it.
+fn at_ear(it: &Standing, feet: (i32, i32)) -> bool {
+    let far = |ear: usize| {
+        let to = pup_shared::sleeper::spot((it.x, it.y), ear);
+        (to.0 - feet.0).abs().max((to.1 - feet.1).abs())
+    };
+    // Beside the head it hides nothing on the last steps either.
+    far(0) <= 8 || far(1) <= 2
+}
+
 /// How the wind bends something at one moment, and lifts what hovers.
 struct Breeze {
     wind: f32,
     gust: f32,
+    /// How far the top hangs to one side after a push.
+    swing: f32,
     lift: i32,
     /// The hovering part moves as one, the rows at its edge stretch.
     split: i32,
@@ -1381,7 +1829,7 @@ impl Breeze {
         let wind = view.clock as f32 / 1000.0;
         let gust = 0.75 + (wind * 0.37 + it.x as f32 * 0.004).sin() * 0.35 + view.rain * 0.5;
         let lift = ((wind * 1.1 + it.x as f32 * 0.7).sin() * s.hover.1).round() as i32;
-        Breeze { wind, gust, lift, split: s.hover.0 + lift }
+        Breeze { wind, gust, swing: 0.0, lift, split: s.hover.0 + lift }
     }
 }
 
@@ -1391,7 +1839,7 @@ fn each_pixel(s: &Sprite, it: &Standing, cam: (i32, i32), breeze: &Breeze, mut p
     let (left, up) = (it.x - cam.0 - foot, it.y - cam.1 - s.foot.1);
     let width = s.art.w as usize;
     // Most things stand still, and there may be hundreds of them.
-    let sways = s.sway * breeze.gust != 0.0;
+    let sways = s.sway * breeze.gust != 0.0 || breeze.swing != 0.0;
     for row in breeze.lift.min(0)..s.art.h {
         let from = if row < breeze.split { row - breeze.lift } else { row };
         if !(0..s.art.h).contains(&from) {
@@ -1400,7 +1848,7 @@ fn each_pixel(s: &Sprite, it: &Standing, cam: (i32, i32), breeze: &Breeze, mut p
         let shift = if sways {
             let height = (s.foot.1 - row).max(0) as f32 / s.art.h as f32;
             let wave = (breeze.wind * 1.5 + it.x as f32 * 0.03 + row as f32 * 0.05).sin();
-            (wave * breeze.gust * s.sway * height * height).round() as i32
+            (wave * breeze.gust * s.sway * height * height + breeze.swing * height).round() as i32
         } else {
             0
         };
@@ -1413,7 +1861,7 @@ fn each_pixel(s: &Sprite, it: &Standing, cam: (i32, i32), breeze: &Breeze, mut p
 
 /// A pixel with mist in front of it.
 fn misty(p: u32, thick: i32, warm: i32, hour: &Hour) -> u32 {
-    let color = if warm < 127 { 0xD3E4FA } else { 0xFBE6EC };
+    let color = if warm < 127 && warm != OWN as i32 { 0xD3E4FA } else { 0xFBE6EC };
     // Mist over a glow does not get its darkness later.
     if p < OPAQUE { LIT | mix(p, lit_by(color, hour.at(warm)), thick) } else { OPAQUE | mix(p, color, thick) }
 }
@@ -1428,10 +1876,15 @@ impl Hour {
         let sun = daylight(view.minute);
         let dull = [1.0 - view.rain * 0.2, 1.0 - view.rain * 0.17, 1.0 - view.rain * 0.08];
         let side = |tint: [f32; 3]| std::array::from_fn(|c| (sun[c] * dull[c] * tint[c]) as i32);
+        // Under a low sun the harbour lies in violet shade already, and its
+        // lanterns are what is golden.
+        let low = around(view.minute, 18.7, 2.2);
+        let evening = [THIRD.light[0] - low * 0.18, THIRD.light[1] + low * 0.03, THIRD.light[2] + low * 0.2];
         let bright = (sun[0] * dull[0] + sun[1] * dull[1] + sun[2] * dull[2]) / 750.0;
         Hour {
             cold: side([0.84, 0.93, 1.06]),
             warm: side([1.03, 0.99, 0.94]),
+            own: side(evening),
             dark: (1.0 - bright).clamp(0.0, 0.6) / 0.6,
         }
     }
@@ -1446,8 +1899,11 @@ impl Hour {
         ((1.0 - self.dark * 2.5) * 26.0).max(0.0) as i32
     }
 
-    /// The light where the ground is `warm`, from 0 to 255.
+    /// The light where the ground is `warm`, from 0 to 255, see `theme`.
     pub fn at(&self, warm: i32) -> [i32; 3] {
+        if warm == OWN as i32 {
+            return self.own;
+        }
         std::array::from_fn(|c| self.cold[c] + (self.warm[c] - self.cold[c]) * warm / 255)
     }
 }
@@ -1515,6 +1971,28 @@ mod tests {
     use pup_shared::look::Look;
     
     #[test]
+    fn the_music_turns_on_the_bridges() {
+        let scene = Scene::new(8, 8);
+        let map = &scene.place.map;
+        let at = |p: (f32, f32)| {
+            let [warm, _, _, harbour, _] = scene.surroundings((p.0 as i32, p.1 as i32), 0);
+            (warm, harbour)
+        };
+        assert_eq!(at((map.spawn.0 as f32, map.spawn.1 as f32)), (1.0, 0.0));
+        for b in &map.bridges {
+            let mut before = at(b.point(0.0, 0.0));
+            for n in 1..=100 {
+                let now = at(b.point(n as f32 / 100.0, 0.0));
+                // What is not heard at all may jump.
+                assert!((now.1 - before.1).abs() < 0.04, "{before:?} {now:?}");
+                assert!((now.0 - before.0).abs() < 0.04 || now.1 > 0.96, "{before:?} {now:?}");
+                before = now;
+            }
+            assert_eq!(before.1 > 0.96, b.ends[1] == Realm::Third);
+        }
+    }
+
+    #[test]
     fn walkers_lie_exactly_where_they_were_cut_out() {
         let art = art_pup::draw(&Look::default(), Dir::Right, Frame::Walk(1), false);
         let mut scene = Scene::new(200, 150);
@@ -1524,11 +2002,11 @@ mod tests {
         for places in [vec![(x, y)], vec![(x, y), (x + 9, y + 6)], vec![(x - 98, y)], vec![(tree.0 + 5, tree.1 - 12)], vec![(tree.0, tree.1 - 14), (tree.0 + 6, tree.1 - 10)]] {
             let (ox, oy) = places[0];
             let corner = if places[0].0 == x - 98 { (x - 100, y - 75) } else { (ox - 100, oy - 75) };
-            let view = View { corner, clock: 41_300, now_ms: 1_795_400_300_000, minute: 1200.0, rain: 0.3, me: Some(places[0]), mark: None, deeds: Vec::new(), holds: Vec::new() };
+            let view = View { corner, clock: 41_300, now_ms: 1_795_400_300_000, minute: 1200.0, rain: 0.3, me: Some(places[0]), mark: None, deeds: Vec::new(), holds: Vec::new(), strays: Vec::new(), answers: Vec::new(), doors: Vec::new(), bell: None, trader: None };
             let mut picture = |between| {
                 let pups: Vec<PupView> = places
                     .iter()
-                    .map(|&(x, y)| PupView { x, y, front: y, lift: 0, asks: None, caged: false, art: &art, sitting: false, line: None, emote: None, prize: None, exhaling: false, between })
+                    .map(|&(x, y)| PupView { x, y, front: y, lift: 0, asks: None, caged: false, cup: None, art: &art, sitting: false, line: None, fled: None, emote: None, prize: None, exhaling: false, between })
                     .collect();
                 scene.render(&view, &pups, &[]);
                 let mut whole = scene.frame.clone();

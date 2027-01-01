@@ -25,11 +25,11 @@ fn far(a: (i32, i32), b: (i32, i32)) -> i32 {
     dx.hypot(dy).round() as i32
 }
 
-/// Whether the leash lets a pup go from one place to another. The way back to
-/// its holder is always open.
-pub fn lets(holder: (i32, i32), from: (i32, i32), to: (i32, i32), give: i32) -> bool {
+/// Whether a leash of this length lets a pup go from one place to another. The
+/// way back to its holder is always open.
+pub fn lets(holder: (i32, i32), from: (i32, i32), to: (i32, i32), long: i32) -> bool {
     let next = far(to, holder);
-    next <= LONG + give || next < far(from, holder)
+    next <= long || next < far(from, holder)
 }
 
 fn clear(from: (i32, i32), to: (i32, i32), free: &impl Fn(i32, i32) -> bool) -> bool {
@@ -90,14 +90,15 @@ fn way(from: (i32, i32), to: (i32, i32), free: &impl Fn(i32, i32) -> bool) -> Op
 pub fn pull(
     from: (i32, i32),
     holder: (i32, i32),
+    long: i32,
     free: impl Fn(i32, i32) -> bool,
     search: impl FnOnce() -> bool,
 ) -> Option<(i32, i32)> {
     let mut gap = far(from, holder);
-    if gap <= LONG {
+    if gap <= long {
         return None;
     }
-    let near = LONG - 2;
+    let near = long - 2;
     if clear(from, holder, &free) {
         let step = (gap - near).min(TUG);
         let at = |v: i32, to: i32| v + ((to - v) as f32 * step as f32 / gap as f32).round() as i32;
@@ -129,7 +130,7 @@ mod tests {
     /// Pulls until nothing moves any more.
     fn drag(mut at: (i32, i32), holder: (i32, i32), free: impl Fn(i32, i32) -> bool) -> (i32, i32) {
         for _ in 0..200 {
-            let Some(next) = pull(at, holder, &free, || true) else { return at };
+            let Some(next) = pull(at, holder, LONG, &free, || true) else { return at };
             assert!(free(next.0, next.1), "pulled into something at {next:?}");
             assert!(far(at, next) <= TUG + 2 || next == holder, "{at:?} to {next:?}");
             at = next;
@@ -140,7 +141,7 @@ mod tests {
     #[test]
     fn a_slack_leash_pulls_nobody() {
         let free = |_: i32, _: i32| true;
-        assert_eq!(pull((100, 100), (100 + LONG, 100), free, || panic!("no need to search")), None);
+        assert_eq!(pull((100, 100), (100 + LONG, 100), LONG, free, || panic!("no need to search")), None);
         let end = drag((100, 100), (400, 100), free);
         assert!((LONG - 4..=LONG).contains(&far(end, (400, 100))), "{end:?}");
     }
@@ -157,9 +158,9 @@ mod tests {
     fn whoever_cannot_get_there_is_set_down_beside_its_holder() {
         let free = |x: i32, _: i32| !(150..=156).contains(&x);
         // Close enough: it waits on its side.
-        assert_eq!(pull((120, 100), (180, 100), free, || true), None);
-        assert_eq!(pull((120, 100), (300, 100), free, || true), Some((300, 100)));
-        assert_eq!(pull((120, 100), (300, 100), free, || false), None);
+        assert_eq!(pull((120, 100), (180, 100), LONG, free, || true), None);
+        assert_eq!(pull((120, 100), (300, 100), LONG, free, || true), Some((300, 100)));
+        assert_eq!(pull((120, 100), (300, 100), LONG, free, || false), None);
     }
 
     #[test]
@@ -169,7 +170,7 @@ mod tests {
         let mut rng = crate::rng::Rng::new(5);
         let mut done = 0;
         while done < 60 {
-            let from = (rng.range(0, 1535) as i32, rng.range(0, 1151) as i32);
+            let from = (rng.range(0, 2207) as i32, rng.range(0, 2047) as i32);
             let to = (from.0 + rng.range(0, 160) as i32 - 80, from.1 + rng.range(0, 160) as i32 - 80);
             if free(from.0, from.1) && free(to.0, to.1) {
                 drag(from, to, free);
@@ -181,8 +182,8 @@ mod tests {
     #[test]
     fn the_way_back_is_always_open() {
         let holder = (0, 0);
-        assert!(lets(holder, (LONG - 1, 0), (LONG, 0), 0));
-        assert!(!lets(holder, (LONG, 0), (LONG + 2, 0), 0));
-        assert!(lets(holder, (LONG + 90, 0), (LONG + 80, 0), 0));
+        assert!(lets(holder, (LONG - 1, 0), (LONG, 0), LONG));
+        assert!(!lets(holder, (LONG, 0), (LONG + 2, 0), LONG));
+        assert!(lets(holder, (LONG + 90, 0), (LONG + 80, 0), LONG));
     }
 }

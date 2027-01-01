@@ -2,6 +2,7 @@
 //! the water that mirrors it.
 
 use crate::canvas::mix;
+use crate::theme::{OWN, THIRD};
 
 /// Colour of the daylight, 256 for full brightness.
 pub fn daylight(minute: f32) -> [f32; 3] {
@@ -48,8 +49,18 @@ pub fn sky(minute: f32) -> [u32; 5] {
     std::array::from_fn(|n| mix(a[n], b[n], (t * 256.0) as i32))
 }
 
-/// Steps between the cold and the warm water.
-pub const WATER_STEPS: usize = 9;
+/// Steps between the cold and the warm water, and one for the third island.
+pub const WATER_STEPS: usize = 10;
+const MIXED: usize = WATER_STEPS - 1;
+
+/// Which of them water of a climate has, see `theme`.
+pub fn water_step(warm: i32, dither: i32) -> usize {
+    if warm == OWN as i32 {
+        return MIXED;
+    }
+    let step = (warm * (MIXED as i32 - 1) + dither * 12 + 128) / 255;
+    step.clamp(0, MIXED as i32 - 1) as usize
+}
 
 /// Water from the shore to the depths, for every step from cold to warm.
 pub fn water(minute: f32, rain: f32) -> [[u32; 6]; WATER_STEPS] {
@@ -62,7 +73,10 @@ pub fn water(minute: f32, rain: f32) -> [[u32; 6]; WATER_STEPS] {
     let dusk = ((dusk * 1.6).min(1.0) * 256.0) as i32;
     std::array::from_fn(|step| {
         std::array::from_fn(|n| {
-            let warm = step as i32 * 256 / (WATER_STEPS as i32 - 1);
+            if step == MIXED {
+                return mix(THIRD.water[n], THIRD.water_dusk[n], dusk);
+            }
+            let warm = step as i32 * 256 / (MIXED as i32 - 1);
             mix(mix(COLD[n], COLD_DUSK[n], dusk), mix(WARM[n], WARM_DUSK[n], dusk), warm)
         })
     })

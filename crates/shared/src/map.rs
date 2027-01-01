@@ -1,14 +1,24 @@
-//! The dreaming lake: an island adrift in the sky, warm in the south-west and
-//! cold in the north-east. Generated from code, and it must come out identical on the server
+//! The dreaming lakes: three islands adrift in one sky, with bridges between
+//! them. Generated from code, and it must come out identical on the server
 //! and in the browser, so it only uses integer maths and basic f32 operations
 //! (no sin, pow or similar, which may differ between platforms).
 
+pub mod land;
+mod magic;
+mod nature;
+pub mod third;
+
 use crate::fish::zone;
-use crate::isle::{Isle, NO_FISH, Part, WALLS};
+use crate::isle::{self, Isle, NO_FISH, Part, WALLS};
+use crate::room;
+use land::{Bridge, REALMS, Realm, Shape, realm};
+pub use land::shape;
 
 pub const TILE: i32 = 16;
-pub const W: i32 = 96;
-pub const H: i32 = 72;
+/// Columns and rows of the lake.
+pub const W: i32 = 158;
+/// Below the islands there is room for the rock that hangs there.
+pub const H: i32 = 142;
 /// How far a line can be cast, in pixels.
 pub const CAST_RANGE: i32 = 88;
 
@@ -109,6 +119,8 @@ pub enum Prop {
     Skull,
     // Made by somebody
     Lantern,
+    /// At the ends of the bridges between the islands.
+    Post,
     Sign,
     Fire,
     Cushion,
@@ -122,6 +134,20 @@ pub enum Prop {
     Sleeper,
     /// A small island in the sky around the big one.
     Islet,
+    // Only in the harbour
+    /// The tailor, the rod maker, the toy shop, home and garden, the tea house.
+    Shop,
+    BellTower,
+    /// Lanterns on a line between two roofs, high over everybody.
+    LanternLine,
+    Rowboat,
+    TeaTable,
+    Boathouse,
+    /// A pelican who lends the boats. Its looks are what he does just now.
+    Boatkeeper,
+    Lighthouse,
+    /// A lantern that floats on the lake.
+    WaterLight,
     // Only on isles: for the house
     Stool,
     Table,
@@ -187,7 +213,7 @@ pub const MINT: u8 = 3;
 /// Bushes under snow. Trees have no such colour.
 pub const SNOW: u8 = 4;
 
-const fn look(colour: u8, size: u8) -> u8 {
+pub(super) const fn look(colour: u8, size: u8) -> u8 {
     colour * SIZES + size
 }
 
@@ -235,7 +261,13 @@ impl Prop {
             Prop::Stairs => Some((11, 6)),
             Prop::Fire => Some((8, 7)),
             Prop::Sleeper => Some((56, 34)),
-            Prop::Lantern | Prop::Sign => Some((2, 3)),
+            Prop::Shop => Some(([42, 36, 43, 46, 50][look as usize % 5], 52)),
+            Prop::BellTower => Some((24, 34)),
+            Prop::TeaTable => Some((11, 5)),
+            Prop::Boathouse => Some((31, 24)),
+            Prop::Boatkeeper => Some((11, 6)),
+            Prop::Lighthouse => Some((17, 11)),
+            Prop::Lantern | Prop::Post | Prop::Sign => Some((2, 3)),
             Prop::Bush => (size > 0).then_some((8, 4)),
             Prop::Table => Some((12, 9)),
             Prop::Shelf => Some((12, 6)),
@@ -262,7 +294,7 @@ impl Prop {
             Prop::Tuft | Prop::Rib | Prop::Cushion | Prop::MoonBench | Prop::PaperBoat | Prop::Islet
             | Prop::Stool | Prop::Rug | Prop::Armchair | Prop::Bed | Prop::Bath | Prop::Candles
             | Prop::Garland | Prop::FlowerBed | Prop::DeckChair | Prop::Swing | Prop::Hammock
-            | Prop::Arch => None,
+            | Prop::Arch | Prop::LanternLine | Prop::Rowboat | Prop::WaterLight => None,
         }
     }
 }
@@ -284,17 +316,24 @@ pub struct Object {
 }
 
 pub struct Map {
+    /// Columns and rows: `W` x `H` at the lake, and fewer on an isle.
+    pub w: i32,
+    pub h: i32,
     tiles: Vec<Tile>,
     /// Rows in `isle::WALLS` or `isle::NO_WALL`, for every tile. Empty at the
     /// lake, which has no walls.
     walls: Vec<u8>,
-    /// How warm all of an isle is. The lake has a warm and a cold side.
+    /// How warm all of an isle is. At the lake every island has its climate.
     warm: Option<f32>,
+    /// It is the inside of this shop, see `room::ROOMS`.
+    room: Option<u8>,
     /// Sorted from back to front.
     pub objects: Vec<Object>,
     pub spawn: (i32, i32),
     /// The stone paths as overlapping discs: middle and radius in pixels.
     pub paving: Vec<(f32, f32, f32)>,
+    /// Only at the lake.
+    pub bridges: Vec<Bridge>,
 }
 
 /// Stable hash of a position. Also used by the client to vary the art.
@@ -321,94 +360,38 @@ pub fn noise(x: i32, y: i32, cell: i32, seed: u32) -> f32 {
     top + (bottom - top) * ty
 }
 
-/// 1.0 in the cosy south-west, 0.0 in the cold north-east, with a soft border
-/// that runs across the lake.
-pub fn warmth(tx: i32, ty: i32) -> f32 {
-    let slope = (ty - 30) as f32 / 70.0 + (60 - tx) as f32 / 120.0;
-    ((slope + (noise(tx, ty, 11, 4) - 0.5) * 0.22) / 0.26).clamp(0.0, 1.0)
-}
+/// Where the islands are, for everything that is told in their coordinates.
+pub const NATURE: (i32, i32) = nature::ISLAND.at;
+pub const MAGIC: (i32, i32) = magic::ISLAND.at;
 
-/// How far out a tile lies. The numbers grow outwards.
-pub struct Shape {
-    /// Below 1.0 in the lake, up to 1.14 on its beach.
-    pub lake: f32,
-    /// Below 0.55 on the moss of the small island, below 1.0 on its beach.
-    pub island: f32,
-    /// Above 1.0 in the open sky.
-    pub edge: f32,
-}
+/// The left one of the two columns of the big dock.
+const DOCK_X: i32 = NATURE.0 + 47;
+/// The upper one of the two rows of the boardwalk.
+pub const PIER_Y: i32 = NATURE.1 + 34;
 
-pub fn shape(tx: i32, ty: i32) -> Shape {
-    let wobble = noise(tx, ty, 9, 1) * 0.7 + noise(tx, ty, 4, 2) * 0.3 - 0.5;
-    let oval = |cx: i32, cy: i32, rx: f32, ry: f32| {
-        let (dx, dy) = ((tx - cx) as f32 / rx, (ty - cy) as f32 / ry);
-        dx * dx + dy * dy
-    };
-    Shape {
-        lake: oval(48, 33, 31.0, 19.0) + wobble * 0.55,
-        island: oval(ISLAND.0, ISLAND.1, 5.5, 4.5) + wobble * 0.4,
-        edge: oval(48, 37, 44.0, 33.0) + wobble * 0.3,
-    }
+/// Whether a pixel belongs to a plot for a building.
+pub fn built_on(x: i32, y: i32) -> bool {
+    let at = |v: i32, by: i32| v as f32 / TILE as f32 - by as f32;
+    let (x, y) = (at(x, third::ISLAND.at.0), at(y, third::ISLAND.at.1));
+    third::SITES.iter().any(|s| s.holds(x, y))
 }
-
-const ISLAND: (i32, i32) = (60, 28);
-/// The ways around the lake. The curves pass through all the points; the
-/// numbers are tiles, and the last one is half the width.
-const WAYS: [(&[(f32, f32)], f32); 5] = [
-    // From the sleeper past the dock to the fire.
-    (&[(27.0, 64.6), (31.0, 65.0), (38.0, 64.4), (46.0, 63.6), (55.0, 64.2), (60.0, 62.6)], 1.05),
-    // Up to the dock.
-    (&[(48.0, 64.0), (47.6, 60.0), (48.0, 56.0), (48.0, 52.5)], 1.05),
-    // From the fire around the cold side to the door.
-    (&[
-        (65.0, 61.5), (71.0, 60.4), (77.5, 56.0), (82.6, 50.0), (85.0, 43.0), (85.6, 36.0),
-        (84.4, 28.6), (81.6, 21.5), (76.0, 15.6), (68.5, 12.0), (60.0, 10.4), (51.0, 10.8),
-        (43.0, 11.6), (36.5, 11.6),
-    ], 0.98),
-    // From the sleeper past the mushrooms and the reeds to the door.
-    (&[
-        (25.5, 65.0), (22.0, 61.0), (18.6, 55.0), (15.2, 49.0), (14.2, 42.0), (14.2, 34.6),
-        (15.6, 27.0), (19.8, 19.6), (26.5, 14.0), (36.5, 11.6),
-    ], 0.98),
-    // Into the circle of watchers.
-    (&[(80.6, 52.8), (77.4, 51.4), (74.6, 50.4)], 0.8),
-];
-/// Round places: middle and radius in tiles.
-const PLAZAS: [(f32, f32, f32); 3] = [(63.5, 62.2, 3.7), (73.6, 49.9, 2.3), (36.4, 11.3, 1.9)];
-/// Meadows under the groups of plants: middle and radius in tiles.
-const GLADES: [(f32, f32, f32); 15] = [
-    (36.5, 57.5, 5.5), (43.0, 59.0, 3.0), (64.0, 57.0, 6.5), (55.0, 60.0, 3.5), (30.0, 58.0, 5.0),
-    (9.6, 47.0, 5.0), (8.0, 36.0, 4.0), (11.6, 26.0, 4.0), (41.0, 68.4, 3.0), (80.0, 58.0, 4.5),
-    (73.6, 49.9, 5.5), (49.0, 6.8, 5.0), (81.5, 15.0, 4.0), (88.5, 25.5, 3.0), (20.0, 14.5, 4.0),
-];
-/// The middle of the waters where the fish of a chapter are at home, in tiles.
-/// Every water belongs to the nearest one. Rain has no place of its own.
-pub const HOMES: [(u8, i32, i32); 13] = [
-    (0, 25, 24), // the lake: the quiet north-west
-    (1, 20, 35), (1, 34, 49), (1, 50, 46), // the boardwalk, the reeds beside the dock, and the dock
-    (2, 24, 44), // the shore below the willows, towards the sleeper
-    (3, 42, 52), // under the autumn trees west of the dock
-    (4, 59, 51), // the bay in front of the fire
-    (5, 48, 36), // over the moon
-    (6, 79, 33), (6, 73, 20), // by the bones and the crystals
-    (7, 71, 45), // where the watchers look
-    (9, 58, 29), (9, 52, 16), // around the moon tree, and below the stairs
-];
-const PATH_Y: i32 = 63;
-const DOCK_X: i32 = 47;
 
 /// The most that `Prop::solid` says about how far back a thing reaches.
-const TALLEST: i32 = 34;
+const TALLEST: i32 = 52;
 
 impl Map {
     pub fn lake() -> Self {
         let mut map = Map {
+            w: W,
+            h: H,
             tiles: vec![Tile::Void; (W * H) as usize],
             walls: Vec::new(),
             warm: None,
+            room: None,
             objects: Vec::new(),
-            spawn: ((DOCK_X + 1) * TILE, 55 * TILE + 8),
+            spawn: ((DOCK_X + 1) * TILE, (NATURE.1 + 55) * TILE + 8),
             paving: Vec::new(),
+            bridges: land::bridges(),
         };
         map.shape_terrain();
         map.lay_paths();
@@ -421,15 +404,20 @@ impl Map {
 
     /// The map of an isle. `seed` is its owner: it decides what drifts in the
     /// sky around it.
-    pub fn of_isle(isle: &Isle, seed: u32) -> Self {
-        let all = || (0..W * H).map(|i| (i % W, i / W));
+    pub fn of_isle(own: &Isle, seed: u32) -> Self {
+        let (w, h) = (isle::W, isle::H);
+        let all = || (0..w * h).map(|i| (i % w, i / w));
         let mut map = Map {
-            tiles: all().map(|(x, y)| isle.tile(x, y)).collect(),
-            walls: all().map(|(x, y)| isle.wall(x, y).unwrap_or(crate::isle::NO_WALL)).collect(),
-            warm: Some(crate::isle::CLIMATES[isle.climate as usize].1),
+            w,
+            h,
+            tiles: all().map(|(x, y)| own.tile(x, y)).collect(),
+            walls: all().map(|(x, y)| own.wall(x, y).unwrap_or(isle::NO_WALL)).collect(),
+            warm: Some(isle::CLIMATES[own.climate as usize].1),
+            room: None,
             objects: Vec::new(),
-            spawn: isle.spawn(),
+            spawn: own.spawn(),
             paving: Vec::new(),
+            bridges: Vec::new(),
         };
         // Path tiles as discs that touch, so that ways have round edges.
         for (tx, ty) in all().filter(|t| map.tile(t.0, t.1) == Tile::Path).collect::<Vec<_>>() {
@@ -441,12 +429,12 @@ impl Map {
                 }
             }
         }
-        for t in &isle.things {
+        for t in &own.things {
             if let Some(kind) = t.kind() {
                 map.objects.push(Object { kind, look: t.look, flip: t.flip, x: t.x as i32, y: t.y as i32, id: t.id, fish: t.fish });
             }
         }
-        map.put(Prop::Door, 0, false, isle.door.0 as i32, isle.door.1 as i32);
+        map.put(Prop::Door, 0, false, own.door.0 as i32, own.door.1 as i32);
         // Small islands far out, where nobody can build.
         for n in 0..9 {
             let r = hash(n, 3, seed);
@@ -460,21 +448,50 @@ impl Map {
         map
     }
 
+    /// The inside of a shop. Whatever is in the way is no floor at all.
+    pub fn of_room(shop: u8) -> Self {
+        let room = room::ROOMS[shop as usize % room::ROOMS.len()];
+        let tile = |c: u8| if c == b'.' { Tile::Boards(0) } else { Tile::Void };
+        let mut map = Map {
+            w: room.plan[0].len() as i32,
+            h: room.plan.len() as i32,
+            tiles: room.plan.iter().flat_map(|row| row.bytes().map(tile)).collect(),
+            walls: Vec::new(),
+            warm: Some(third::WARMTH),
+            room: Some(shop),
+            objects: Vec::new(),
+            spawn: room::px(room.door),
+            paving: Vec::new(),
+            bridges: Vec::new(),
+        };
+        for &seat in room.seats {
+            let (x, y) = room::px(seat);
+            map.put(Prop::Cushion, 0, false, x, y + Prop::Cushion.seat().map_or(0, |s| s.up));
+        }
+        map.objects.sort_by_key(|o| (o.y, o.x));
+        map
+    }
+
+    /// The shop whose inside this is.
+    pub fn room(&self) -> Option<u8> {
+        self.room
+    }
+
     pub fn is_lake(&self) -> bool {
         self.warm.is_none()
     }
 
     /// 1.0 where it is warm to 0.0 where it is cold.
     pub fn warmth(&self, tx: i32, ty: i32) -> f32 {
-        self.warm.unwrap_or_else(|| warmth(tx, ty))
+        self.warm.unwrap_or_else(|| realm(tx, ty).warmth())
     }
 
     /// The row in `isle::WALLS` of the wall on a tile.
     pub fn wall(&self, tx: i32, ty: i32) -> Option<u8> {
-        if !(0..W).contains(&tx) || !(0..H).contains(&ty) {
+        if !self.has(tx, ty) {
             return None;
         }
-        self.walls.get((ty * W + tx) as usize).copied().filter(|w| (*w as usize) < WALLS.len())
+        self.walls.get((ty * self.w + tx) as usize).copied().filter(|w| (*w as usize) < WALLS.len())
     }
 
     /// Whether a wall goes on from a tile to the left, right, up and down.
@@ -496,12 +513,12 @@ impl Map {
             || hit(4, if north { 0 } else { 6 }, 12, if south { TILE } else { 14 })
     }
 
+    fn has(&self, tx: i32, ty: i32) -> bool {
+        (0..self.w).contains(&tx) && (0..self.h).contains(&ty)
+    }
+
     pub fn tile(&self, tx: i32, ty: i32) -> Tile {
-        if (0..W).contains(&tx) && (0..H).contains(&ty) {
-            self.tiles[(ty * W + tx) as usize]
-        } else {
-            Tile::Void
-        }
+        if self.has(tx, ty) { self.tiles[(ty * self.w + tx) as usize] } else { Tile::Void }
     }
 
     pub fn tile_at(&self, x: i32, y: i32) -> Tile {
@@ -509,8 +526,8 @@ impl Map {
     }
 
     fn set(&mut self, tx: i32, ty: i32, tile: Tile) {
-        if (0..W).contains(&tx) && (0..H).contains(&ty) {
-            self.tiles[(ty * W + tx) as usize] = tile;
+        if self.has(tx, ty) {
+            self.tiles[(ty * self.w + tx) as usize] = tile;
         }
     }
 
@@ -526,14 +543,18 @@ impl Map {
     /// Whether a pup can stand with its feet at `x`, `y`.
     pub fn walkable(&self, x: i32, y: i32) -> bool {
         let (left, right, top) = (x - 4, x + 4, y - 3);
-        if left < TILE || right >= (W - 1) * TILE || top < 2 * TILE || y >= (H - 1) * TILE {
+        // A room has its walls where it ends.
+        let at_edge = left < TILE || right >= (self.w - 1) * TILE || top < 2 * TILE || y >= (self.h - 1) * TILE;
+        if at_edge && self.room.is_none() {
             return false;
         }
-        let dry = [(left, y), (right, y), (left, top), (right, top)]
+        // The middle as well, because there are gaps between the slanted edge of
+        // a bridge and the land that feet would fit over.
+        let dry = [(left, y), (right, y), (left, top), (right, top), (x, y)]
             .iter()
             .all(|&(px, py)| {
                 let tile = self.tile_at(px, py);
-                !tile.is_water() && tile != Tile::Void
+                !tile.is_water() && tile != Tile::Void || self.on_bridge(px, py)
             });
         let walled = !self.walls.is_empty()
             && [(left, y), (right, y), (left, top), (right, top)]
@@ -542,10 +563,16 @@ impl Map {
         dry && !walled && !self.in_the_way(left, right, top, y)
     }
 
+    /// Whether the planks of a bridge are there.
+    pub fn on_bridge(&self, x: i32, y: i32) -> bool {
+        self.bridges.iter().any(|b| b.holds(x, y))
+    }
+
     /// The fishing zone for a cast from `from` to `to`, `None` if not allowed.
     pub fn cast_zone(&self, from: (i32, i32), to: (i32, i32)) -> Option<u8> {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-        if dx * dx + dy * dy > CAST_RANGE * CAST_RANGE {
+        // A browser may ask for any place, also one too far away to be squared.
+        if dx.abs().max(dy.abs()) > CAST_RANGE || dx * dx + dy * dy > CAST_RANGE * CAST_RANGE {
             return None;
         }
         self.tile_at(to.0, to.1).zone()
@@ -557,43 +584,82 @@ impl Map {
         if !self.is_lake() {
             return 0;
         }
+        let island = self.realm(x, y).island();
+        let (x, y) = (x - island.at.0 * TILE, y - island.at.1 * TILE);
         let far = |&&(_, tx, ty): &&(u8, i32, i32)| (tx * TILE + 8 - x).pow(2) + (ty * TILE + 8 - y).pow(2);
-        HOMES.iter().min_by_key(far).map_or(0, |h| h.0)
+        island.homes.iter().min_by_key(far).map_or(0, |h| h.0)
+    }
+
+    /// How much there is to catch: 2 in the heart of the harbour lake, which
+    /// only boats reach, 1 in its open water, and 0 everywhere else.
+    pub fn riches(&self, x: i32, y: i32) -> u8 {
+        if !self.is_lake() || self.realm(x, y) != Realm::Third || !self.tile_at(x, y).is_water() {
+            return 0;
+        }
+        let at = |v: i32, by: i32| (v - by * TILE) as f32 / TILE as f32;
+        third::riches(at(x, third::ISLAND.at.0), at(y, third::ISLAND.at.1))
+    }
+
+    /// Whether the middle of a boat can be there: on the harbour lake, with
+    /// water all around it and not below what is built over it.
+    pub fn rowable(&self, x: i32, y: i32) -> bool {
+        // Half of a boat, and the legs and the shadow of a jetty behind it.
+        const HALF: i32 = 17;
+        const BEHIND: i32 = 15;
+        const BEFORE: i32 = 9;
+        self.is_lake()
+            && [-HALF, 0, HALF].iter().all(|dx| {
+                [-BEHIND, 0, BEFORE].iter().all(|dy| {
+                    let (tx, ty) = ((x + dx).div_euclid(TILE), (y + dy).div_euclid(TILE));
+                    self.tile(tx, ty).is_water()
+                        && realm(tx, ty) == Realm::Third
+                        && third::in_lake(tx - third::ISLAND.at.0, ty - third::ISLAND.at.1)
+                })
+            })
     }
 
     fn shape_terrain(&mut self) {
-        for y in 0..H {
-            for x in 0..W {
-                let Shape { lake, island, edge } = shape(x, y);
+        for ty in 0..H {
+            for tx in 0..W {
+                let (realm, Shape { land, water, beach, deep }) = shape(tx, ty);
+                let island = realm.island();
+                // In the coordinates of the island, so that it can be moved.
+                let (x, y) = (tx - island.at.0, ty - island.at.1);
                 let wobble = noise(x, y, 4, 7) - 0.5;
-                let tile = if edge > 1.0 {
+                let tile = if land < 0.0 {
                     Tile::Void
-                } else if island < 0.55 {
-                    Tile::Moss
-                } else if island < 1.0 {
+                } else if water > 0.0 {
+                    let reeds = match realm {
+                        Realm::Nature => x < 44 && noise(x, y, 6, 5) > 0.55,
+                        Realm::Magic => false,
+                        Realm::Third => third::reedy(x, y) && noise(x, y, 5, 5) < 0.46,
+                    };
+                    match deep > 0.0 {
+                        true => Tile::Deep,
+                        _ if reeds => Tile::Reeds,
+                        _ => Tile::Shallow,
+                    }
+                } else if beach > 0.0 {
                     Tile::Sand
-                } else if lake < 0.62 && island > 1.9 {
-                    Tile::Deep
-                } else if lake < 1.0 {
-                    if x < 44 && noise(x, y, 6, 5) > 0.55 { Tile::Reeds } else { Tile::Shallow }
-                } else if lake < 1.14 {
-                    Tile::Sand
-                } else if GLADES.iter().any(|g| {
+                } else if island.glades.iter().any(|g| {
                     (g.0 - x as f32 - 0.5).hypot(g.1 - y as f32 - 0.5) < g.2 + wobble * 3.0
                 }) {
                     Tile::Bloom
                 } else {
                     Tile::Moss
                 };
-                self.set(x, y, tile);
+                self.set(tx, ty, tile);
             }
         }
     }
 
     /// Turns the ways into discs of stone and marks their tiles.
     fn lay_paths(&mut self) {
-        for (points, half) in WAYS {
-            let at = |i: usize| points[i.min(points.len() - 1)];
+        for (island, (points, half)) in REALMS.iter().flat_map(|r| r.island().ways.iter().map(|w| (r.island(), w))) {
+            let at = |i: usize| {
+                let p = points[i.min(points.len() - 1)];
+                (p.0 + island.at.0 as f32, p.1 + island.at.1 as f32)
+            };
             for i in 0..points.len() - 1 {
                 // A Catmull-Rom curve from point `i` to the next.
                 let (a, b, c, d) = (at(i.saturating_sub(1)), at(i), at(i + 1), at(i + 2));
@@ -609,11 +675,16 @@ impl Map {
                 }
             }
         }
-        self.paving.extend(PLAZAS.map(|(x, y, r)| (x * TILE as f32, y * TILE as f32, r * TILE as f32)));
-        for ty in 0..H {
-            for tx in 0..W {
-                let (x, y) = ((tx * TILE + 8) as f32, (ty * TILE + 8) as f32);
-                let paved = self.paving.iter().any(|p| (p.0 - x).hypot(p.1 - y) < p.2);
+        for island in REALMS.map(Realm::island) {
+            let at = |v: f32, by: i32| (v + by as f32) * TILE as f32;
+            self.paving.extend(island.plazas.iter().map(|&(x, y, r)| (at(x, island.at.0), at(y, island.at.1), r * TILE as f32)));
+        }
+        // Every tile with its middle on one of the discs.
+        for n in 0..self.paving.len() {
+            let (x, y, r) = self.paving[n];
+            let tiles = |v: f32| (v - r) as i32 / TILE - 1..=(v + r) as i32 / TILE + 1;
+            for (tx, ty) in tiles(y).flat_map(|ty| tiles(x).map(move |tx| (tx, ty))) {
+                let paved = (x - (tx * TILE + 8) as f32).hypot(y - (ty * TILE + 8) as f32) < r;
                 if paved && matches!(self.tile(tx, ty), Tile::Moss | Tile::Bloom | Tile::Sand) {
                     self.set(tx, ty, Tile::Path);
                 }
@@ -623,7 +694,7 @@ impl Map {
 
     fn lay_docks(&mut self) {
         // South dock with a wide end.
-        let shore = (0..PATH_Y).rev().find(|&y| self.tile(DOCK_X, y).is_water()).unwrap_or(50);
+        let shore = self.dock_shore();
         for x in DOCK_X..=DOCK_X + 1 {
             for y in shore - 9..=shore + 1 {
                 self.set(x, y, Tile::Dock);
@@ -635,20 +706,44 @@ impl Map {
         }
 
         // West boardwalk into the reeds.
-        let west = (0..W).find(|&x| self.tile(x, 34).is_water()).unwrap_or(15);
+        let west = (0..W).find(|&x| self.tile(x, PIER_Y).is_water()).unwrap_or(15);
         for x in west - 1..west + 8 {
-            self.set(x, 34, Tile::Dock);
-            self.set(x, 35, Tile::Dock);
+            self.set(x, PIER_Y, Tile::Dock);
+            self.set(x, PIER_Y + 1, Tile::Dock);
         }
 
-        // East bridge to the island.
-        let east = (0..W).rev().find(|&x| self.tile(x, ISLAND.1).is_water()).unwrap_or(80);
+        // From the east of the cold lake to the small island in it.
+        let (left, row) = (MAGIC.0 + magic::ISLET.0, MAGIC.1 + magic::ISLET.1);
+        let east = (0..W).rev().find(|&x| self.tile(x, row).is_water()).unwrap_or(left + 16);
         let mut x = east + 1;
-        while x > ISLAND.0 && (x == east + 1 || self.tile(x, ISLAND.1).is_water()) {
-            self.set(x, ISLAND.1, Tile::Dock);
-            self.set(x, ISLAND.1 + 1, Tile::Dock);
+        while x > left && (x == east + 1 || self.tile(x, row).is_water()) {
+            self.set(x, row, Tile::Dock);
+            self.set(x, row + 1, Tile::Dock);
             x -= 1;
         }
+
+        // The quay and its jetty, the terrace of the tea house, and where the way
+        // crosses the stream.
+        let mut lay = |(x, y): (i32, i32), (wide, long): (i32, i32)| {
+            for (dx, dy) in (0..long).flat_map(|dy| (0..wide).map(move |dx| (dx, dy))) {
+                self.set(x + dx + third::ISLAND.at.0, y + dy + third::ISLAND.at.1, Tile::Dock);
+            }
+        };
+        for (x, y, wide, long) in third::BOATYARD.into_iter().chain(third::LONG_JETTY) {
+            lay((x, y), (wide, long));
+        }
+        let ((jx, jy, long), (dx, dy, wide), (fx, fy, over)) = (third::JETTY, third::DECK, third::FOOTBRIDGE);
+        let (qx, qy, along) = third::QUAY;
+        lay((qx, qy), (along, 2));
+        lay((jx, jy), (2, long));
+        lay((dx, dy), (wide, 3));
+        lay((dx, dy - 2), (2, 2));
+        lay((fx, fy), (over, 2));
+    }
+
+    /// The last row of water where the big dock leaves the land.
+    fn dock_shore(&self) -> i32 {
+        (0..NATURE.1 + 63).rev().find(|&y| self.tile(DOCK_X, y).is_water()).unwrap_or(NATURE.1 + 50)
     }
 
     fn put(&mut self, kind: Prop, look: u8, flip: bool, x: i32, y: i32) {
@@ -657,15 +752,42 @@ impl Map {
 
     /// Every bigger thing has its place, chosen by hand.
     fn place(&mut self) {
-        for &(kind, look, flip, tx, ty) in PLACES {
-            let at = |tiles: f32| (tiles * TILE as f32).round() as i32;
-            self.put(kind, look, flip, at(tx), at(ty));
+        for island in REALMS.map(Realm::island) {
+            for &(kind, look, flip, tx, ty) in island.places {
+                let at = |tiles: f32, by: i32| (tiles * TILE as f32).round() as i32 + by * TILE;
+                self.put(kind, look, flip, at(tx, island.at.0), at(ty, island.at.1));
+            }
         }
+        self.furnish_bridges();
         // Light for the night fishers at the far corners of the south dock,
         // behind the pups that sit there.
-        let end = (0..PATH_Y).find(|&y| self.tile(DOCK_X, y) == Tile::Dock).unwrap_or(40);
+        let end = (NATURE.1..H).find(|&y| self.tile(DOCK_X, y) == Tile::Dock).unwrap_or(40);
         for x in [(DOCK_X - 3) * TILE + 4, (DOCK_X + 5) * TILE - 5] {
             self.put(Prop::Lantern, 0, false, x, end * TILE + 5);
+        }
+        let (x, y, long) = third::JETTY;
+        let (x, y) = ((x + third::ISLAND.at.0) * TILE, (y + long + third::ISLAND.at.1) * TILE);
+        self.put(Prop::Lantern, 0, false, x + 2 * TILE - 4, y - 9);
+    }
+
+    /// A post with a light at every corner of the bridges and beside their
+    /// lookouts, and two cushions on each lookout.
+    fn furnish_bridges(&mut self) {
+        for b in self.bridges.clone() {
+            let across = (b.to.0 - b.from.0).abs() > (b.to.1 - b.from.1).abs();
+            let looks = 42.0 / b.long();
+            for (t, sides) in [(0.0, &[-1.0, 1.0][..]), (0.5 - looks, &[-1.0]), (0.5 + looks, &[-1.0]), (1.0, &[-1.0, 1.0])] {
+                for side in sides {
+                    let (x, y) = b.point(t, side * (b.half(t) + 2.0));
+                    // The lights hang to the outside.
+                    let left = if across { t < 0.5 } else { *side < 0.0 };
+                    self.put(Prop::Post, b.ends[(t > 0.5) as usize] as u8, left, x.round() as i32, y.round() as i32);
+                }
+            }
+            for (n, look) in [(-1.0, 1), (1.0, 2)] {
+                let (x, y) = b.point(0.5 + n * 12.0 / b.long(), if across { -16.0 } else { 19.0 });
+                self.put(Prop::Cushion, look, false, x.round() as i32, y.round() as i32);
+            }
         }
     }
 
@@ -694,10 +816,10 @@ impl Map {
                 let wild = [(0, 0), (-8, 2), (8, 2), (0, -8)].iter().all(|&(dx, dy)| {
                     matches!(self.tile_at(x + dx, y + dy), Tile::Moss | Tile::Bloom)
                 });
-                let free = placed.iter().all(|p| (p.x - x).abs() > 7 || (p.y - y).abs() > 5);
-                if wild && free {
-                    let cold = warmth(x / TILE, y / TILE) < 0.5;
-                    let look = (r >> 16) as u8 % 4 + if cold { 4 } else { 0 };
+                let free = placed.iter().all(|p| (p.x - x).abs() > 7 || (p.y - y).abs() > 5) && !built_on(x, y);
+                let grass = realm(x / TILE, y / TILE).island().grass.filter(|_| wild && free);
+                if let Some(first) = grass {
+                    let look = first + (r >> 16) as u8 % 4;
                     self.put(Prop::Tuft, look, r >> 20 & 1 == 1, x, y);
                 }
             }
@@ -706,191 +828,22 @@ impl Map {
         for ty in 1..H {
             for tx in 1..W {
                 let r = hash(tx, ty, 15);
-                let drift = self.tile(tx, ty) == Tile::Bloom && noise(tx, ty, 4, 16) > 0.56 && r % 3 == 0;
+                if self.tile(tx, ty) != Tile::Bloom || r % 3 != 0 || noise(tx, ty, 4, 16) <= 0.56 {
+                    continue;
+                }
                 let (x, y) = (tx * TILE + 3 + (r >> 8) as i32 % 10, ty * TILE + 6 + (r >> 12) as i32 % 9);
-                let free = placed.iter().all(|p| (p.x - x).abs() > 14 || (p.y - y).abs() > 10);
+                let free = placed.iter().all(|p| (p.x - x).abs() > 14 || (p.y - y).abs() > 10) && !built_on(x, y);
                 let dry = (-1..=1).all(|dx| matches!(self.tile(tx + dx, ty), Tile::Bloom | Tile::Moss));
-                if drift && free && dry {
+                let grass = realm(tx, ty).island().grass.filter(|_| free && dry);
+                if let Some(first) = grass {
                     // One kind of plant to a drift.
                     let kind = (noise(tx, ty, 6, 17) * 4.0) as u8 % 4;
-                    let cold = warmth(tx, ty) < 0.5;
-                    self.put(Prop::Tuft, kind + if cold { 4 } else { 0 }, r >> 20 & 1 == 1, x, y);
+                    self.put(Prop::Tuft, first + kind, r >> 20 & 1 == 1, x, y);
                 }
             }
         }
     }
 }
-
-/// What stands where: kind, look, mirrored, and the place in tiles.
-#[rustfmt::skip]
-const PLACES: &[(Prop, u8, bool, f32, f32)] = {
-    use Prop::*;
-    &[
-        // The way to the dock: two ferns bow to each other over it.
-        (Spiral, look(MINT, LARGE), false, 45.4, 57.4),
-        (Spiral, look(MINT, LARGE), true, 50.3, 57.4),
-        (Lantern, 0, false, 45.3, 62.0),
-        (Sign, 0, false, 50.6, 62.2),
-        (PaperBoat, 0, false, 55.6, 50.4),
-
-        // The grove between the sleeper and the dock, tall in the middle.
-        (CloudTree, look(CORAL, LARGE), false, 36.6, 58.0),
-        (CloudTree, look(APRICOT, MEDIUM), false, 40.2, 57.0),
-        (CloudTree, look(CORAL, SMALL), true, 33.4, 57.2),
-        (Bush, look(APRICOT, MEDIUM), false, 38.6, 59.3),
-        (Bush, look(CORAL, SMALL), false, 34.6, 59.4),
-        (Mushroom, look(CORAL, SMALL), false, 41.6, 58.8),
-        (Rock, 0, false, 32.2, 59.0),
-
-        // The sleeper and the garden.
-        (Sleeper, 0, false, 28.5, 63.0),
-        (CloudTree, look(APRICOT, LARGE), true, 27.8, 56.4),
-        (CloudTree, look(CORAL, MEDIUM), false, 31.6, 55.2),
-        (Bush, look(CORAL, MEDIUM), false, 24.4, 56.6),
-        (Bush, look(APRICOT, MEDIUM), true, 34.4, 62.8),
-        (Mushroom, look(CORAL, MEDIUM), false, 35.8, 62.4),
-        (Mushroom, look(CORAL, SMALL), true, 36.8, 63.0),
-        (Lantern, 1, false, 33.2, 66.6),
-        (Lantern, 1, false, 23.0, 64.2),
-
-        // A seat on the southern edge, looking out into the sky.
-        (MoonBench, 0, false, 41.0, 68.6),
-        (Lantern, 0, false, 43.4, 68.4),
-        (Bush, look(LILAC, MEDIUM), false, 38.6, 69.0),
-        (Bush, look(CORAL, SMALL), true, 37.0, 69.4),
-
-        // The fire, sheltered by a half circle of trees.
-        (Fire, 0, false, 63.5, 62.3),
-        (MoonBench, 0, false, 63.5, 60.4),
-        (Cushion, 2, false, 61.2, 62.1),
-        (Cushion, 1, false, 65.8, 62.0),
-        (Cushion, 0, false, 62.2, 64.0),
-        (Cushion, 3, false, 64.9, 63.9),
-        (CloudTree, look(CORAL, LARGE), true, 60.4, 57.2),
-        (CloudTree, look(APRICOT, LARGE), false, 66.6, 56.8),
-        (CloudTree, look(APRICOT, MEDIUM), true, 57.0, 58.6),
-        (CloudTree, look(CORAL, MEDIUM), false, 70.2, 57.8),
-        (Bush, look(CORAL, MEDIUM), false, 63.4, 57.6),
-        (Bush, look(APRICOT, SMALL), false, 58.8, 59.4),
-        (Bush, look(LILAC, SMALL), true, 68.6, 58.4),
-        (Lantern, 0, false, 59.2, 60.6),
-        (Lantern, 0, false, 68.2, 63.4),
-        (Rock, 1, false, 58.2, 66.6),
-
-        // The mushroom hollow in the west.
-        (Mushroom, look(LILAC, LARGE), false, 9.4, 46.4),
-        (Mushroom, look(LILAC, MEDIUM), true, 11.9, 47.6),
-        (Mushroom, look(CORAL, MEDIUM), false, 7.0, 48.2),
-        (Mushroom, look(LILAC, SMALL), false, 10.4, 49.0),
-        (Mushroom, look(CORAL, SMALL), true, 8.6, 50.2),
-        (Rock, 0, true, 12.2, 44.2),
-        (Lantern, 0, false, 16.8, 46.4),
-        (Bush, look(LILAC, MEDIUM), false, 12.0, 53.6),
-        (CloudTree, look(LILAC, MEDIUM), false, 10.6, 55.8),
-        (CloudTree, look(CORAL, SMALL), false, 13.4, 57.0),
-
-        // Willows over the reeds.
-        (Willow, 0, false, 17.2, 39.4),
-        (Willow, 0, true, 21.6, 46.6),
-        (Rock, 1, false, 20.0, 47.0),
-        (Lantern, 0, false, 12.2, 34.0),
-        (CloudTree, look(MINT, SMALL), false, 25.6, 50.6),
-        (Bush, look(MINT, MEDIUM), false, 27.4, 51.4),
-        (Rock, 0, false, 24.0, 51.6),
-        (CloudTree, look(MINT, LARGE), false, 8.0, 37.0),
-        (CloudTree, look(MINT, SMALL), true, 10.6, 38.0),
-        (Bush, look(MINT, MEDIUM), false, 7.4, 39.0),
-
-        // Where the warm side ends: lilac trees, then the first bare ones.
-        (CloudTree, look(LILAC, LARGE), false, 11.4, 26.4),
-        (CloudTree, look(LILAC, MEDIUM), true, 13.0, 23.2),
-        (Bush, look(LILAC, MEDIUM), false, 9.4, 28.0),
-        (Bush, look(LILAC, SMALL), false, 13.0, 27.8),
-        (Lantern, 3, false, 21.6, 22.0),
-        (BoneTree, MEDIUM, false, 20.4, 13.8),
-        (BoneTree, SMALL, true, 19.2, 16.4),
-        (Crystal, look(1, SMALL), false, 22.6, 14.6),
-
-        // The door at the far end, between crystals.
-        (Door, 0, false, 36.4, 9.4),
-        (Crystal, look(1, LARGE), false, 32.6, 9.2),
-        (Crystal, look(1, SMALL), true, 34.0, 9.8),
-        (Crystal, look(0, MEDIUM), true, 40.0, 9.0),
-        (Lantern, 3, false, 39.6, 13.6),
-
-        // A bare grove on the northern edge.
-        (BoneTree, LARGE, false, 46.0, 7.6),
-        (BoneTree, MEDIUM, true, 49.8, 6.6),
-        (BoneTree, SMALL, false, 43.6, 8.8),
-        (Bush, look(SNOW, MEDIUM), false, 47.8, 8.4),
-        (Bush, look(SNOW, SMALL), true, 51.6, 7.8),
-        (Rock, 2, false, 44.8, 9.0),
-        (Lantern, 2, false, 53.0, 8.8),
-
-        (Bush, look(SNOW, MEDIUM), true, 57.2, 13.6),
-        (Crystal, look(0, SMALL), false, 59.0, 13.4),
-
-        // The stairs that lead to a seat in the sky.
-        (Stairs, 0, false, 56.6, 8.4),
-        (Islet, 7, false, 66.4, 3.2),
-
-        // The crystal corner in the north-east.
-        (Crystal, look(0, LARGE), false, 80.4, 15.6),
-        (Crystal, look(1, MEDIUM), false, 82.6, 17.4),
-        (Crystal, look(0, SMALL), true, 78.8, 14.0),
-        (Bush, look(SNOW, MEDIUM), true, 83.6, 19.4),
-        (Lantern, 2, false, 73.0, 16.6),
-        (Spiral, look(SNOW, MEDIUM), false, 69.6, 10.2),
-        (Spiral, look(SNOW, SMALL), true, 67.6, 9.7),
-
-        // By the bridge.
-        (BoneTree, LARGE, true, 88.6, 26.0),
-        (BoneTree, SMALL, false, 87.0, 28.4),
-        (Bush, look(SNOW, SMALL), false, 89.6, 27.4),
-        (Lantern, 2, false, 81.6, 27.4),
-        (Lantern, 2, false, 81.6, 31.6),
-
-        // The way through the bones of a star whale.
-        (Skull, 0, false, 89.2, 32.0),
-        (Rib, 0, false, 85.7, 36.6),
-        (Rib, 1, false, 85.5, 39.4),
-        (Rib, 2, false, 85.2, 42.2),
-        (Rib, 3, false, 84.6, 45.0),
-        (Rock, 2, true, 89.4, 41.0),
-        (Bush, look(SNOW, SMALL), true, 88.6, 46.6),
-
-        // The circle of watchers.
-        (Watcher, 0, false, 73.6, 46.2),
-        (Watcher, 1, false, 77.4, 47.6),
-        (Watcher, 2, true, 70.0, 47.8),
-        (Watcher, 3, false, 68.9, 51.2),
-        (Watcher, 2, false, 71.4, 54.4),
-        (Crystal, look(1, SMALL), false, 75.6, 54.4),
-
-        // Lilac trees lead back to the warm side.
-        (CloudTree, look(LILAC, LARGE), true, 82.2, 57.4),
-        (CloudTree, look(LILAC, MEDIUM), false, 85.4, 54.6),
-        (Bush, look(LILAC, MEDIUM), true, 79.6, 58.8),
-        (Bush, look(LILAC, SMALL), false, 84.0, 58.6),
-        (CloudTree, look(LILAC, SMALL), false, 77.4, 60.6),
-        (Lantern, 3, false, 80.2, 49.2),
-
-        // The moon tree has the island to itself.
-        (MoonTree, 0, false, 60.0, 28.2),
-        (MoonBench, 0, false, 62.4, 28.6),
-
-        // Small islands adrift.
-        (Islet, 0, false, 7.0, 65.0),
-        (Islet, 2, true, 14.0, 69.6),
-        (Islet, 3, false, 5.4, 12.0),
-        (Islet, 2, false, 11.6, 6.0),
-        (Islet, 1, false, 89.6, 65.4),
-        (Islet, 2, true, 81.8, 69.8),
-        (Islet, 4, false, 91.6, 8.4),
-        (Islet, 6, false, 85.6, 4.4),
-        (Islet, 5, false, 24.0, 4.8),
-    ]
-};
 
 #[cfg(test)]
 mod tests {
@@ -977,6 +930,7 @@ mod tests {
                 }
             }
         }
+        // Rain, chapter 8, has no place of its own.
         for home in [0, 1, 2, 3, 4, 5, 6, 7, 9] {
             let all = tiles.get(&home).copied().unwrap_or_default();
             println!("chapter {home}: shore, reeds, deep {all:?}");
@@ -1001,7 +955,7 @@ mod tests {
             if matches!(
                 o.kind,
                 Prop::Fire | Prop::MoonBench | Prop::Cushion | Prop::MoonTree | Prop::Door
-                    | Prop::Stairs | Prop::Rib | Prop::Lantern | Prop::Watcher
+                    | Prop::Stairs | Prop::Rib | Prop::Lantern | Prop::Post | Prop::Watcher
             ) {
                 assert!(near(o.x, o.y), "cannot reach {:?} at {},{}", o.kind, o.x, o.y);
             }
@@ -1015,7 +969,134 @@ mod tests {
         let map = Map::lake();
         let (x, y) = map.spawn;
         assert_eq!(map.cast_zone((x, y), (x, y)), None);
-        assert_eq!(map.cast_zone((x, y), (48 * TILE, 33 * TILE)), None, "out of range");
+        assert_eq!(map.cast_zone((x, y), (48 * TILE, 62 * TILE)), None, "out of range");
+    }
+
+    /// From one island to another one only over a bridge, and around all three
+    /// even if one of the bridges were gone.
+    #[test]
+    fn the_islands_are_apart_and_the_bridges_make_a_round() {
+        let map = Map::lake();
+        let on = |r: Realm| (0..W * H).map(|i| (i % W, i / W)).filter(move |t| realm(t.0, t.1) == r);
+        let land = |r: Realm| on(r).filter(|t| map.tile(t.0, t.1) != Tile::Void).collect::<Vec<_>>();
+        let islands = REALMS.map(land);
+        println!("tiles of nature, magic and the third: {:?}", islands.each_ref().map(Vec::len));
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            let gap = islands[a].iter().flat_map(|p| islands[b].iter().map(move |q| (p.0 - q.0).pow(2) + (p.1 - q.1).pow(2))).min();
+            let gap = (gap.unwrap() as f32).sqrt() - 1.0;
+            println!("{:?} and {:?}: {gap:.1} tiles of sky", REALMS[a], REALMS[b]);
+            assert!(gap >= 6.0);
+        }
+        let w = W * TILE / 4;
+        for gone in 0..=map.bridges.len() {
+            let mut map = Map::lake();
+            if gone < map.bridges.len() {
+                map.bridges.remove(gone);
+            }
+            let seen = reachable(&map);
+            for (r, tiles) in REALMS.iter().zip(&islands) {
+                let reached = tiles.iter().filter(|t| seen[((t.1 * 4 + 2) * w + t.0 * 4 + 2) as usize]).count();
+                assert!(reached > 300, "only {reached} tiles of {r:?} without bridge {gone}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_pups_pass_each_other_on_every_bridge() {
+        let map = Map::lake();
+        for b in &map.bridges {
+            for n in 0..=40 {
+                let t = n as f32 / 40.0;
+                for side in [-9.0, 0.0, 9.0] {
+                    let (x, y) = b.point(t, side);
+                    let (back, aside) = b.at(x, y);
+                    assert!((back - t).abs() < 0.01 && (aside - side).abs() < 0.5, "{t} {side} became {back} {aside}");
+                    assert!(map.walkable(x as i32, y as i32), "stuck at {x} {y} on {:?}", b.ends);
+                }
+            }
+        }
+    }
+
+    /// Every plot is free and flat, three pups have room in front of it, and
+    /// they can walk there from where they arrive.
+    #[test]
+    fn there_is_room_for_every_shop() {
+        let map = Map::lake();
+        let seen = reachable(&map);
+        let (ox, oy) = third::ISLAND.at;
+        for s in &third::SITES {
+            let (x, y) = (((s.front.0 + ox as f32) * TILE as f32) as i32, ((s.front.1 + oy as f32) * TILE as f32) as i32);
+            let (half, deep) = ((s.size.0 * TILE as f32) as i32 / 2, (s.size.1 * TILE as f32) as i32);
+            for (px, py) in (y - deep..y).step_by(4).flat_map(|py| (x - half..x + half).step_by(4).map(move |px| (px, py))) {
+                assert!(matches!(map.tile_at(px, py), Tile::Moss | Tile::Bloom | Tile::Path | Tile::Sand), "{}: {:?} at {px} {py}", s.name, map.tile_at(px, py));
+                assert!(!map.on_bridge(px, py), "{}: a bridge", s.name);
+            }
+            let is_house = |o: &&Object| matches!(o.kind, Prop::Shop | Prop::BellTower);
+            for o in map.objects.iter().filter(|o| !is_house(o)) {
+                assert!(!built_on(o.x, o.y), "{:?} stands in the {}", o.kind, s.name);
+            }
+            let house = map.objects.iter().filter(is_house).find(|o| (o.x - x).abs() < 3 && (o.y - y).abs() < 3);
+            assert!(house.is_some(), "nothing stands on the place of the {}", s.name);
+            for dx in [-26, 0, 26] {
+                let (px, py) = (x + dx, y + 18);
+                assert!(map.walkable(px, py) && seen[(py / 4 * (W * TILE / 4) + px / 4) as usize], "nobody can stand at {dx} before the {}", s.name);
+            }
+        }
+    }
+
+    /// Whoever walks along the middle of a way in the harbour never has to go
+    /// around more than the foot of a lantern.
+    #[test]
+    fn nothing_blocks_the_ways_of_the_harbour() {
+        let map = Map::lake();
+        let seen = reachable(&map);
+        let free = |x: i32, y: i32| map.walkable(x, y) && seen[(y / 4 * (W * TILE / 4) + x / 4) as usize];
+        for &(x, y, r) in map.paving.iter().filter(|p| realm(p.0 as i32 / TILE, p.1 as i32 / TILE) == Realm::Third) {
+            let (x, y) = (x as i32, y as i32);
+            if map.tile_at(x, y) == Tile::Void || map.tile_at(x, y).is_water() {
+                continue;
+            }
+            assert!([(0, 0), (-8, 0), (8, 0), (0, 8), (0, -8)].iter().any(|d| free(x + d.0, y + d.1)), "blocked at {x} {y}, {r} wide");
+        }
+    }
+
+    /// Nobody on land casts into the heart of the lake, every boat gets there
+    /// from its mooring, and nowhere else are more rare fish.
+    #[test]
+    fn only_boats_reach_the_heart_of_the_lake() {
+        let map = Map::lake();
+        let seen = reachable(&map);
+        let w = W * TILE / 4;
+        let all = || (0..W * H).map(|i| (i % W * TILE + 8, i / W * TILE + 8));
+        let heart: Vec<_> = all().filter(|p| map.riches(p.0, p.1) == 2).collect();
+        let open = all().filter(|p| map.riches(p.0, p.1) == 1).count();
+        let lake = all().filter(|p| map.realm(p.0, p.1) == Realm::Third && map.tile_at(p.0, p.1).is_water()).count();
+        println!("tiles of the harbour lake: {lake}, open {open}, heart {}", heart.len());
+        assert!(heart.len() > 80 && open > 200);
+        let near = (0..).zip(&seen).filter(|(_, s)| **s).map(|(i, _)| (i % w * 4, i / w * 4));
+        let near = near.filter(|p| map.realm(p.0, p.1) == Realm::Third).collect::<Vec<_>>();
+        let far = heart.iter().flat_map(|a| near.iter().map(move |b| ((a.0 - b.0).pow(2) + (a.1 - b.1).pow(2), *b))).min().unwrap();
+        let (far, from) = far;
+        println!("from land at {from:?} to its heart: {:.2} tiles", (far as f32).sqrt() / TILE as f32);
+        assert!(far > (9 * TILE).pow(2));
+        for (x, y) in all().filter(|p| map.riches(p.0, p.1) > 0) {
+            assert!(map.realm(x, y) == Realm::Third && map.tile_at(x, y).is_water());
+        }
+
+        let (ox, oy) = (third::ISLAND.at.0 as f32, third::ISLAND.at.1 as f32);
+        let pixel = |p: (f32, f32)| (((p.0 + ox) * TILE as f32) as i32, ((p.1 + oy) * TILE as f32) as i32);
+        for (boat, feet) in third::MOORINGS.map(|m| (pixel(m.0), pixel(m.1))) {
+            assert!(map.rowable(boat.0, boat.1), "a boat lies on land: {boat:?}");
+            assert!(map.walkable(feet.0, feet.1) && seen[(feet.1 / 4 * w + feet.0 / 4) as usize], "nobody gets to {feet:?}");
+            let (mut todo, mut been) = (vec![boat], std::collections::HashSet::new());
+            while let Some((x, y)) = todo.pop() {
+                if been.insert((x, y)) {
+                    todo.extend([(x + 4, y), (x - 4, y), (x, y + 4), (x, y - 4)].into_iter().filter(|p| map.rowable(p.0, p.1)));
+                }
+            }
+            let reached = been.iter().filter(|p| map.riches(p.0, p.1) == 2).count();
+            assert!(reached > 80 * 16, "only {reached} places in the heart for the boat at {boat:?}");
+        }
     }
 
     /// Prints the map: cargo test -p pup-shared print_map -- --ignored --nocapture

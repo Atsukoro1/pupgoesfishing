@@ -21,18 +21,18 @@
 .running button { flex: none; }
 
 /* --- the toy that is out ---
-   toys.js tells where the menu ends (--menu-left, --menu-bottom), how large a
+   toys.js tells how large a
    square is (--cell, --piece), and how the panel lies: `beside` the game, or on
    small screens as a `sheet` at the lower edge or at the `side`. */
 
 #toy {
-  inset: calc(var(--menu-bottom, 86px) + 20px) calc(16px + var(--right, 0px)) auto auto; margin: 0; width: max-content; max-width: none;
+  inset: calc(24px + var(--top)) calc(16px + var(--right, 0px)) auto auto; margin: 0; width: max-content; max-width: none;
   touch-action: manipulation; --cell: 48px; --piece: 48px;
 }
 #toy .inside { max-height: none; overflow: visible; gap: 8px; padding: 14px 12px 10px; }
 #toy.thin { padding: 0; border-image: var(--sheet) 6 fill / 12px; background: none; }
 #toy.thin .inside { padding: 14px; }
-/* The menu and the round buttons are always on top, and ropes run behind them. */
+/* The paw and the plank are always on top. */
 body:has(#toy[open]) #hud { z-index: 1; }
 body:has(#toy[open]) #meet { z-index: 2; }
 
@@ -108,9 +108,9 @@ body:has(#toy[open]) #meet { z-index: 2; }
 .tape[aria-pressed="true"]::after { content: ""; position: absolute; inset: -8px; border-image: var(--corners) 8 / 16px; }
 @keyframes reels { 50% { background-image: var(--turned); } }
 #toy.thin .foot > .close { position: static; }
-/* On small screens it hangs below the clock, where nothing is to be pressed. */
+/* On small screens it hangs in the corner, where nothing is to be pressed. */
 #toy[data-toy="3"]:not([data-place="beside"]) {
-  inset: calc(var(--plates-bottom) + 10px) auto auto calc(8px + var(--left, 0px)); --tape-w: min(144px, calc((var(--menu-left) - 50px) / 2));
+  inset: calc(8px + var(--top)) auto auto calc(8px + var(--left, 0px)); --tape-w: min(144px, calc((100vw - 60px) / 2));
   & .inside { padding: 10px 10px 8px; gap: 6px; }
   & .tapes { gap: 8px; padding: 4px 4px 2px; }
   & .tape { padding-top: 6px; }
@@ -119,21 +119,21 @@ body:has(#toy[open]) #meet { z-index: 2; }
 /* Below the sign of a board that is folded away, unless that hangs on the other side. */
 body:has(#gamesign:not([hidden])) #toy[data-toy="3"]:not([data-place="side"]) { margin-top: calc(var(--sign-h) + 10px); }
 
-/* Beside the game: the round buttons make room for the board. */
-[data-toy="beside"] #actions { right: calc(var(--toy-w) + 24px + var(--right, 0px)); }
-[data-toy="beside"] #chat { max-width: calc(100vw / var(--zoom) - var(--toy-w) - 290px); }
 /* A pup that asks for a high five does not lie over the board. */
-[data-toy="beside"] #asks { left: calc((100vw / var(--zoom) - var(--toy-w) - 16px) / 2); bottom: 136px; }
-[data-toy="side"] #asks { left: auto; right: calc(8px + var(--right, 0px)); top: calc(var(--menu-bottom) + 8px); bottom: auto; transform: none; }
+[data-toy="beside"] #asks { left: calc((100vw / var(--zoom) - var(--toy-w) - 16px) / 2); }
+[data-toy="side"] #asks { left: auto; right: calc(8px + var(--right, 0px)); top: 8px; bottom: auto; transform: none; }
 [data-toy="sheet"] #asks {
-  left: 8px; top: calc(var(--plates-bottom) + 10px); bottom: auto; transform: none; width: calc(var(--menu-left) - 16px);
+  left: 8px; top: calc(10px + var(--top)); bottom: auto; transform: none; width: calc(100vw - 16px);
   & .ask { padding: 8px 12px 12px 10px; }
   & canvas { width: 62px; height: 48px; margin: -4px 0 0; }
 }
 /* What bites is told where the board leaves room. */
 [data-toy="beside"] #call { right: calc(var(--toy-w) + 16px); }
-[data-toy="side"] #call { left: var(--toy-w); }
-[data-toy="sheet"] #call { inset: calc(var(--plates-bottom) + 12px) calc(100vw - var(--menu-left)) auto 0 !important; }
+[data-toy="side"] #call { inset: calc(12px + var(--top)) 0 auto var(--toy-w) !important; }
+body:has(.hold):is([data-toy="sheet"], [data-toy="side"]) #asks { top: calc(72px + var(--top)); }
+/* The tapes lie where the log is. */
+@media (max-height: 520px) and (orientation: landscape) { body:has(#toy[open][data-toy="3"]) #chat { visibility: hidden; } }
+[data-toy="sheet"] #call { inset: calc(12px + var(--top)) 0 auto !important; }
 
 /* A low window has no room for the wooden frame and the name of the game. */
 #toy.thin .sign { display: none; }
@@ -150,22 +150,18 @@ body:has(#gamesign:not([hidden])) #toy[data-toy="3"]:not([data-place="side"]) { 
   & .chess { margin: 4px; box-shadow: 0 0 0 2px #a8685c, 0 0 0 4px var(--ink); }
   & .four { margin: 4px; box-shadow: 0 0 0 2px #3f5fb0, 0 0 0 4px var(--ink); }
 }
-[data-toy="sheet"], [data-toy="side"] { & #chat, & #gamesign { visibility: hidden; } }
-[data-toy="side"] .hang.left, .nomenu .hang.right { visibility: hidden; }
+[data-toy="sheet"], [data-toy="side"] { & #chat, & #gamesign, & #hint { visibility: hidden; } }
 
-/* The players sit beside the menu, everything else lies below it. */
 #toy[data-place="sheet"]:not([data-toy="3"]) {
   inset: auto 0 0; margin: 0 auto;
   & .inside { gap: 0; align-items: center; }
-  & .players { width: calc(var(--menu-left) - 12px); min-width: 0; align-self: start; margin: 0 0 -4px 4px; padding: 6px 52px 8px 6px; border-image: var(--sheet) 6 fill / 12px; }
+  & .players { width: calc(100vw - 8px); min-width: 0; align-self: start; margin: 0 0 -4px 4px; padding: 6px 52px 8px 6px; border-image: var(--sheet) 6 fill / 12px; }
   & .foot { width: 100vw; margin-top: -4px; min-height: 52px; padding: 4px 8px calc(4px + var(--bottom, 0px)); background: var(--paper) 0 0 / 160px 160px; border-top: 2px solid var(--ink); }
   & .players .close { right: 4px; top: 3px; }
 }
-body[data-toy="sheet"] #actions { right: calc(100vw - var(--menu-left) + 4px); bottom: calc(var(--toy-h) + 2px); }
 #toy.wide[data-place="sheet"] .players { width: calc(var(--cell) * var(--columns) + 8px); align-self: center; margin-left: 0; }
-body:has(#toy.wide[data-place="sheet"]) #actions { right: 16px; }
 
-/* The board fills the height, the rest stands between the menu and the edge. */
+/* The board fills the height, the rest stands beside it. */
 #toy[data-place="side"]:not([data-toy="3"]) {
   inset: 0 auto auto calc(4px + var(--left, 0px));
   & .inside { flex-direction: row; align-items: flex-end; gap: 6px; height: 100dvh; padding-bottom: 4px; }
@@ -182,7 +178,7 @@ body:has(#toy.wide[data-place="sheet"]) #actions { right: 16px; }
 /* --- the sign of a board that is folded away --- */
 
 #gamesign {
-  position: absolute; right: calc(16px + var(--right, 0px)); top: calc(var(--menu-bottom, 86px) + 10px); --over: var(--plate); --down: var(--plate);
+  position: absolute; right: calc(16px + var(--right, 0px)); top: 14px; --over: var(--plate); --down: var(--plate);
   min-height: 44px; margin: 0; padding: 4px 18px 8px 10px; font-size: 16px; pointer-events: auto; transition: transform 0.12s steps(3);
 }
 #gamesign img { width: 32px; height: 32px; margin: -4px 0; }
@@ -206,10 +202,10 @@ body:has(#toy.wide[data-place="sheet"]) #actions { right: 16px; }
   .toycard > div { min-height: 72px; }
 }
 @media (max-width: 760px) and (orientation: portrait) {
-  #gamesign { right: auto; left: calc(8px + var(--left, 0px)); top: calc(var(--plates-bottom, 62px) + 10px); max-width: calc(var(--menu-left) - 16px); text-align: left; }
+  #gamesign { right: auto; left: calc(8px + var(--left, 0px)); max-width: calc(100vw - 16px); text-align: left; }
 }
 @media (max-width: 760px) and (orientation: landscape) {
-  #gamesign { right: calc(8px + var(--right, 0px)); max-width: calc(100vw - var(--menu-left) - 16px); text-align: left; }
+  #gamesign { right: calc(8px + var(--right, 0px)); max-width: 240px; text-align: left; }
 }
 @media (max-height: 520px) {
   #toys .inside { gap: 8px; }

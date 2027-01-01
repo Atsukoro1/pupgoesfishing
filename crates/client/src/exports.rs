@@ -10,6 +10,8 @@ use crate::canvas::Canvas;
 use crate::deeds;
 use crate::dice;
 use crate::scene::{WALKER, sample};
+use pup_shared::boat::BOAT_SLOT;
+use pup_shared::byname::{BYNAMES, MAX_SAYS_CHARS};
 use pup_shared::fish;
 use pup_shared::isle::{CLIMATES, GROUPS, ISLE_SLOT, ITEMS, Item, LAND_SLOT, LEVELS, MAX_THINGS, MAX_TITLE_CHARS, Make, shows_fish};
 use pup_shared::look::{Look, MARK_COLORS, PARTS, SLOT_NAMES, SLOTS, Slot, items, part, presets, slot};
@@ -155,8 +157,8 @@ pub extern "C" fn walker(n: usize) -> usize {
     })
 }
 
-/// Ids and screen positions of visible players, three i32 each. The positions
-/// are 256ths of a pixel.
+/// Ids and screen positions of visible players, and whether they walk, four i32
+/// each. The positions are 256ths of a pixel.
 #[unsafe(no_mangle)]
 pub extern "C" fn labels() -> usize {
     let bytes: Vec<u8> =
@@ -281,6 +283,51 @@ pub extern "C" fn neighbour() -> u32 {
     page(|p| p.app.neighbour().unwrap_or(0))
 }
 
+/// The usual key, beside the boats: asks for one, or gets out. Returns whether
+/// it was for that.
+#[unsafe(no_mangle)]
+pub extern "C" fn board() -> u32 {
+    page(|p| p.app.board() as u32)
+}
+
+/// Takes the boat that the boatkeeper offers, or not.
+#[unsafe(no_mangle)]
+pub extern "C" fn rent(yes: u32) {
+    page(|p| p.app.rent(yes != 0));
+}
+
+/// Out of the boat and back to the quay.
+#[unsafe(no_mangle)]
+pub extern "C" fn get_out() {
+    page(|p| p.app.get_out());
+}
+
+/// What a boat has to do with another pup, see `App::aboard`.
+#[unsafe(no_mangle)]
+pub extern "C" fn aboard(id: u32) -> u32 {
+    page(|p| p.app.aboard(id))
+}
+
+/// Where the boatkeeper stands on the screen, and whether it is seen: three i32
+/// like those of `labels`.
+#[unsafe(no_mangle)]
+pub extern "C" fn boatkeeper() -> usize {
+    let bytes: Vec<u8> = page(|p| p.app.keeper_spot().into_iter().flat_map(i32::to_le_bytes).collect());
+    output(&bytes)
+}
+
+/// Scratches the big sleeper if an ear of it is near, and says whether it is.
+#[unsafe(no_mangle)]
+pub extern "C" fn scratch() -> bool {
+    page(|p| p.app.scratch())
+}
+
+/// The key, button or finger that scratches goes down or up.
+#[unsafe(no_mangle)]
+pub extern "C" fn press(down: bool) {
+    page(|p| p.app.press(down));
+}
+
 /// Lets a pup off the leash or out of the cage, also the player's own.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(id: u32) {
@@ -299,6 +346,26 @@ pub extern "C" fn draw_deed(deed: u32, id: u32, age: i32, asked: u32) -> usize {
     })
 }
 
+/// Puts a byname under the name, or 255 for none.
+#[unsafe(no_mangle)]
+pub extern "C" fn wear(row: u32) {
+    page(|p| p.app.wear(row as u8));
+}
+
+/// What the pup says when somebody clicks it.
+#[unsafe(no_mangle)]
+pub extern "C" fn set_says(len: usize) {
+    let text = text(len);
+    page(|p| p.app.set_says(&text));
+}
+
+/// The fish to show to others, two bytes each.
+#[unsafe(no_mangle)]
+pub extern "C" fn show_fish(len: usize) {
+    let species = input(len).as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+    page(|p| p.app.show_fish(species));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn emote(n: u32) {
     page(|p| p.app.emote(n as u8));
@@ -310,10 +377,11 @@ pub extern "C" fn buy(slot: u32, row: u32) {
 }
 
 /// What is around the player, from 0.0 to 1.0: 0 the warmth of the place,
-/// 1 how near the fire is, 2 how near the star whale is.
+/// 1 how near the fire is, 2 how near the star whale is, 3 how far in the
+/// harbour it is. 4 is the side where the whale is, from -1.0 to 1.0.
 #[unsafe(no_mangle)]
 pub extern "C" fn surroundings(what: u32) -> f32 {
-    page(|p| p.app.surroundings()[what as usize % 3])
+    page(|p| p.app.surroundings()[what as usize % 5])
 }
 
 /// The chapter of the water around the float, and 256 times the bit of its
@@ -321,6 +389,12 @@ pub extern "C" fn surroundings(what: u32) -> f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn waters() -> i32 {
     page(|p| p.app.waters().map_or(-1, |(home, zone)| home as i32 | (zone as i32) << 8))
+}
+
+/// The parts of the day whose fish bite at the player's float, one bit each.
+#[unsafe(no_mangle)]
+pub extern "C" fn hours() -> u32 {
+    page(|p| p.app.hours() as u32)
 }
 
 /// Minute of the day at the lake, in Prague time.
@@ -390,6 +464,43 @@ pub extern "C" fn toy_moves(owner: u32, from: u32) -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn far_from(x: f32, y: f32) -> f32 {
     page(|p| p.app.far_from(x, y))
+}
+
+/// Goes through the door before which the pup stands, if there is one.
+#[unsafe(no_mangle)]
+pub extern "C" fn go_in() -> u32 {
+    page(|p| p.app.go_in() as u32)
+}
+
+/// Out of a shop, back to the harbour.
+#[unsafe(no_mangle)]
+pub extern "C" fn leave_room() {
+    page(|p| p.app.leave_room());
+}
+
+/// The trader has reason to be happy.
+#[unsafe(no_mangle)]
+pub extern "C" fn please_trader() {
+    page(|p| p.app.please_trader());
+}
+
+/// Looks for a cushion and a cup of tea. Returns 0 if all of them are taken.
+#[unsafe(no_mangle)]
+pub extern "C" fn have_tea() -> u32 {
+    page(|p| p.app.have_tea() as u32)
+}
+
+/// The window with the wares is closed.
+#[unsafe(no_mangle)]
+pub extern "C" fn leave_shop() {
+    page(|p| p.app.leave_shop());
+}
+
+/// Moves the view, so that the pup is seen above what covers the lower part of
+/// the screen.
+#[unsafe(no_mangle)]
+pub extern "C" fn look_over_wares(sink: f32) {
+    page(|p| p.app.look_over_wares(sink));
 }
 
 /// How far to the right of the player a point is.
@@ -774,7 +885,8 @@ pub extern "C" fn catalog() -> usize {
         ITEM_SIZE.0, ITEM_SIZE.1,
     );
     let all = format!(
-        "{{\"isle\":{isle},\"chapters\":{},\"deeds\":{},\"toys\":{},\"tapes\":{},\"voices\":{},\"toySize\":[{},{}],\"parts\":{},\"slots\":{},\"presets\":{},\"marks\":{},\"fish\":{},\"odds\":{},\"pup\":[{},{}],\"walker\":[{},{}],\"fishSize\":[{},{}]}}",
+        "{{\"boatSlot\":{BOAT_SLOT},\"isle\":{isle},\"maxSays\":{MAX_SAYS_CHARS},\"bynames\":{},\"chapters\":{},\"deeds\":{},\"toys\":{},\"tapes\":{},\"voices\":{},\"toySize\":[{},{}],\"parts\":{},\"slots\":{},\"presets\":{},\"marks\":{},\"fish\":{},\"odds\":{},\"pup\":[{},{}],\"walker\":[{},{}],\"fishSize\":[{},{}]}}",
+        join(BYNAMES.iter().map(|b| format!("[{},{}]", json(b.text), json(b.hint))).collect()),
         join(chapters.collect()),
         join(deeds.collect()),
         join(toys.collect()),

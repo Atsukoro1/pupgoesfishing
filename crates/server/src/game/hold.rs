@@ -1,8 +1,9 @@
 //! Leashes and cages: who holds whom, and pulling along whoever is on a leash.
 
-use super::Game;
+use super::{Game, LineState};
 use pup_shared::hold::{self, GIVE, PAWS};
 use pup_shared::proto::{Dir, Motion, Pose, ServerMsg};
+use pup_shared::sleeper;
 use pup_shared::together::{CAGE, LEASH};
 
 /// Steps a pup made before it felt the pull still arrive for this long.
@@ -36,7 +37,10 @@ impl Game {
 
     /// Whether the leash of a pup, if there is one, is long enough for this step.
     pub(super) fn leash_lets(&self, id: u32, from: (i32, i32), to: (i32, i32)) -> bool {
-        self.leashed_to(id).is_none_or(|holder| hold::lets(holder, from, to, GIVE))
+        self.leashed_to(id).is_none_or(|holder| {
+            let at = self.players.get(&id).and_then(|s| sleeper::on(self.places.map(s.place)));
+            hold::lets(holder, from, to, sleeper::leash(at, holder, from) + GIVE)
+        })
     }
 
     /// Whether a step was made before the pup felt that it was pulled.
@@ -62,6 +66,9 @@ impl Game {
     }
 
     pub(super) fn begin_hold(&mut self, id: u32, by: u32, kind: u8) {
+        // Nobody is held over water.
+        self.ashore(id);
+        self.ashore(by);
         self.end_hold(id, false);
         self.holds.insert(id, Hold { by, kind, pulled: None, searched: 0, search_at: 0 });
         self.tell_around(id, &ServerMsg::Held { id, by, kind, new: true });
@@ -119,7 +126,7 @@ impl Game {
             let Some(place) = self.players.get(&id).map(|s| s.place) else { continue };
             let map = self.places.map(place);
             let mut searched = false;
-            let next = hold::pull(from, holder, |x, y| map.walkable(x, y), || {
+            let next = hold::pull(from, holder, sleeper::leash(sleeper::on(map), holder, from), |x, y| map.walkable(x, y), || {
                 searched = may_search && searches > 0;
                 searched
             });
@@ -149,7 +156,15 @@ impl Game {
             let motion = s.motion;
             // The pup has to know why its line comes in.
             self.send(id, &ServerMsg::Pulled(motion));
+            let line = self.players.get(&id).and_then(|s| s.line.as_ref());
+            let reeling = line.is_some_and(|l| matches!(l.state, LineState::Reeling { .. }));
+            if line.is_some() {
+                self.led_away(id, true);
+            }
             self.lose_line(id);
+            if reeling {
+                self.spoiled(id, by, now);
+            }
             self.walked(id, motion);
         }
     }
@@ -160,7 +175,6 @@ mod tests {
     use super::super::tests::{Client, T0, game, join};
     use super::super::TICK_MS;
     use super::*;
-    use crate::game::LineState;
     use pup_shared::hold::LONG;
     use pup_shared::proto::ClientMsg;
     use pup_shared::together::KISS;
@@ -323,12 +337,13 @@ mod tests {
     fn a_leash_pulls_away_from_the_water() {
         let (mut g, a, mut b) = held(LEASH);
         let at = g.players[&b.id].motion;
-        g.players.get_mut(&b.id).unwrap().line = Some(super::super::Line {
-            at: (at.x, at.y),
-            zone: 0,
-            state: LineState::Waiting { until: u64::MAX, idle: false },
-            missed: 0,
-        });
+        g.players.get_mut(&b.id).unwrap().line = Some(super::super::Line::new(
+            super::super::LAKE,
+            (at.x, at.y),
+            0,
+            LineState::Waiting { until: u64::MAX, idle: false },
+            T0,
+        ));
         put(&mut g, a.id, 30, 45);
         b.read();
         g.tick(T0 + 100);

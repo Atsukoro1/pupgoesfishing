@@ -2,10 +2,11 @@
 // the sign that says where one has arrived, and the cards of pups who invite.
 
 import { catalog, pup, put } from "./wasm.js";
-import { $, ask, copy, el, fill, icon, lower, number, offer, raise, refill, saved, toast } from "./dom.js";
+import { $, ask, copy, el, fill, icon, lower, number, offer, raise, refill, saved, setIcon, toast } from "./dom.js";
 import { online, pump } from "./net.js";
 import { isle, sky } from "./isleart.js";
 import * as sound from "./sound.js";
+import { placeName, shopOf } from "./rooms.js";
 import { once } from "./toys.js";
 
 const dialog = $("#isles");
@@ -46,8 +47,10 @@ function run(name, ...values) {
 /** What an isle is called until its pup finds a better name. */
 const plain = (name) => `${name}'s isle`;
 const titleOf = ({ title, name }) => title || plain(name);
-/** "Pups at the lake" or "Pups on Biscuit's isle", for the signs of windows. */
-export const whereabouts = (who) => `${who} ${here.owner ? `on ${titleOf(here)}` : "at the lake"}`;
+/** "At the lake", "at the tailor's" or "on Biscuit's isle". */
+const placeOf = () => (here.room >= 0 ? placeName(here.room) : here.owner ? `on ${titleOf(here)}` : "at the lake");
+/** The same with whoever is there, for the signs of windows. */
+export const whereabouts = (who) => `${who} ${placeOf()}`;
 
 const travel = (who) => game.leave(() => {
   dialog.close();
@@ -69,12 +72,14 @@ export function arrive(e) {
   // Whoever is there does not have to be asked any more.
   drop(here.owner);
   if (before.owner === here.owner) return null;
+  sound.play("travel");
+  // In a shop the trader says the rest.
+  if (here.room >= 0 || before.room >= 0) return null;
   const title = here.owner ? titleOf(here) : "The lake";
   const whose = here.mine ? "Your own isle" : !here.owner ? "Everybody's favourite place"
     : title === plain(here.name) ? "Come in, make yourself at home" : `Made by ${here.name}`;
   sign = el("div.arrival", {}, el("h2.sign", {}, title), el("p", {}, whose));
   raise(sign, 3.2);
-  sound.play("travel");
   return title;
 }
 
@@ -140,7 +145,7 @@ function paintVoyage() {
   }
   const there = company();
   const visitors = there.length > 2 ? `${there.length} pups are` : `${there.join(" and ")} ${there.length > 1 ? "are" : "is"}`;
-  write(voyage.words, here.mine ? "This is your own isle." : here.owner ? `You are on ${titleOf(here)}.`
+  write(voyage.words, here.mine ? "This is your own isle." : here.owner ? `You are ${placeOf()}.`
     : there.length ? `${visitors} on your isle right now!` : "Your own isle in the sky awaits you.");
   write(voyage.go, here.owner ? "Back to the lake" : "To my isle");
   write(voyage.more, here.mine ? "Build" : "To my isle");
@@ -243,6 +248,7 @@ function where([who, , , at]) {
   if (!at) return "At the lake";
   if (at === game.who()) return "On your isle";
   if (at === who) return "On their own isle";
+  if (shopOf(at) >= 0) return `${placeName(shopOf(at)).replace("at", "At")}`;
   const host = [...news.friends, ...news.hosts].find(([owner]) => owner === at);
   return host ? `On ${host[1]}'s isle` : "On another isle";
 }
@@ -263,6 +269,13 @@ function setKey(who, name, trust) {
   paintGuests();
 }
 
+/** The number of the shop where a friend is, for a pup that can follow it there
+ *  right away, else 0. */
+function doorTo(who) {
+  const at = news.friends.find((it) => it[0] === who)?.[3] ?? 0;
+  return shopOf(at) >= 0 && at !== here.owner && !here.mine ? at : 0;
+}
+
 function guestRow(who) {
   const face = el("div.face");
   const name = el("strong");
@@ -271,6 +284,8 @@ function guestRow(who) {
     type: "button", title: give, "data-key": `${who} ${trust}`, onclick: () => setKey(who, name.textContent, trust),
   }, icon(picture)));
   const onclick = () => {
+    const to = doorTo(who);
+    if (to) return void travel(to);
     invite(who);
     paintGuests();
   };
@@ -308,8 +323,10 @@ function paintGuests() {
     const sends = hasKey(trust) || !trust && at === game.who();
     it.keys[0].title = trust === AWAY ? "Let them come again" : sends ? KEYS[0].away : KEYS[0].give;
     const [there, asked] = [at === game.who(), isInvited(who)];
-    it.call.disabled = at < 0 || there || asked;
-    write(it.call.lastChild, there ? "Is here" : asked ? "Invited" : "Invite");
+    const goes = doorTo(who) > 0;
+    it.call.disabled = !goes && (at < 0 || there || asked);
+    setIcon(it.call.firstChild, goes ? "door" : "letter");
+    write(it.call.lastChild, goes ? "Follow" : there ? "Is here" : asked ? "Invited" : "Invite");
   }
   $(".guests", pupsTab).hidden = !sorted.length;
   $(".legend", pupsTab).hidden = !sorted.length;

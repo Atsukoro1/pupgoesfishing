@@ -9,6 +9,7 @@ use pup_shared::isle::{AREA, CLIMATES, CORNER, ITEMS, LEVELS, NO_WALL, WALLS};
 use pup_shared::map::{Prop, Tile};
 use pup_shared::proto::{ClientMsg, Dir, Goal, LogEntry, Player};
 use pup_shared::rng::Rng;
+use pup_shared::room::place_of;
 use pup_shared::together::{CAGE, HIGH_FIVE, KISS, LEASH};
 use pup_shared::toys::{Act, EMPTY, Placed, State, TOY_SLOT, TOYS};
 use std::collections::BTreeMap;
@@ -52,8 +53,9 @@ impl View {
             }
             ServerMsg::Place { owner, build, isle, title, .. } => {
                 self.isle = Isle::from_bytes(&isle);
-                assert_eq!(self.isle.is_some(), owner != LAKE, "an isle belongs to an owner");
-                assert_eq!(title.is_empty(), owner == LAKE);
+                let shop = of_place(owner).is_some();
+                assert_eq!(self.isle.is_some(), owner != LAKE && !shop, "an isle belongs to an owner");
+                assert_eq!(title.is_empty(), owner == LAKE || shop);
                 self.stock.clear();
                 self.pups.clear();
                 self.toys.clear();
@@ -61,7 +63,7 @@ impl View {
                 self.holds.clear();
                 self.place = Some(owner);
                 self.may_build = build;
-                if owner == LAKE || owner == self.who { "home" } else { "visit" }
+                if shop { "shop" } else if owner == LAKE || owner == self.who { "home" } else { "visit" }
             }
             _ if self.place.is_none() => panic!("before the first place came {msg:?}"),
             ServerMsg::Player(p) => {
@@ -87,9 +89,17 @@ impl View {
                 self.pup(id).bobber = at;
                 "bobber"
             }
-            ServerMsg::Caught { id, .. } => {
-                self.pup(id);
+            ServerMsg::Caught { id, species, .. } => {
+                self.pup(id).profile.smell = Some(species);
                 "caught"
+            }
+            ServerMsg::Earned { id, .. } => {
+                self.pup(id);
+                "earned"
+            }
+            ServerMsg::Profile { id, profile } => {
+                self.pup(id).profile = profile;
+                "profile"
             }
             ServerMsg::Chat { id, .. } | ServerMsg::Emote { id, .. } => {
                 self.pup(id);
@@ -175,7 +185,23 @@ impl View {
                 "isles"
             }
             // About the player alone, or the same everywhere.
-            ServerMsg::Refused(_) | ServerMsg::Bite { .. } | ServerMsg::BiteOver { .. } | ServerMsg::Coins(_)
+            ServerMsg::Strays(_) => {
+                assert_eq!(self.place, Some(LAKE), "floats on an isle");
+                "strays"
+            }
+            ServerMsg::Boats(_) | ServerMsg::Ashore { .. } | ServerMsg::RowBack(_) => {
+                assert_eq!(self.place, Some(LAKE), "boats on an isle");
+                "boats"
+            }
+            ServerMsg::Bell => {
+                assert_eq!(self.place, Some(LAKE), "the bell on an isle");
+                "bell"
+            }
+            ServerMsg::Sleeper(_) => {
+                assert_eq!(self.place, Some(LAKE), "the sleeper on an isle");
+                "sleeper"
+            }
+            ServerMsg::Home { .. } | ServerMsg::Refused(_) | ServerMsg::Bite { .. } | ServerMsg::Hooked { .. } | ServerMsg::BiteOver { .. } | ServerMsg::Coins(_)
             | ServerMsg::Owned { .. } | ServerMsg::Weather { .. } | ServerMsg::Notice(_)
             | ServerMsg::NoticeOf { .. } => "other",
         };
@@ -281,10 +307,10 @@ impl Storm {
         let (x, y) = (tx as u16 * 16 + self.below(16) as u16, ty as u16 * 16 + self.below(16) as u16);
         match self.below(11) {
             0..=2 => {
-                let size = [1, 2, 6, 17][self.below(4)];
+                let size = [1, 2, 6, 17u16][self.below(4)];
                 let codes = [Tile::Void, Tile::Moss, Tile::Shallow, Tile::Path, Tile::Deep].map(Tile::code);
                 let code = if self.below(3) == 0 { self.rng.below(30) as u8 } else { codes[self.below(5)] };
-                Edit::Ground((0..size * size).map(|i| (tx + i % size, ty + i / size, code)).collect())
+                Edit::Ground((0..size * size).map(|i| (tx + (i % size) as u8, ty + (i / size) as u8, code)).collect())
             }
             3..=4 => {
                 let wall = if self.below(3) == 0 { NO_WALL } else { self.rng.below(WALLS.len() as u32 + 1) as u8 };
@@ -373,6 +399,18 @@ impl Storm {
             10..=34 if led && self.below(8) > 0 => ClientMsg::Emote(1),
             10..=19 if !build => ClientMsg::Travel(Goal::Isle(self.anybody())),
             10..=19 => ClientMsg::Build(self.random_edit(n)),
+            20..=22 if self.below(2) == 0 => {
+                // Mostly through the door, sometimes from anywhere.
+                let shop = self.below(5) as u8;
+                let id = self.pups[n].view.me;
+                if self.below(4) > 0 && self.g.players[&id].place == LAKE && self.g.holds.is_empty() && self.g.players[&id].line.is_none() {
+                    let (x, y) = self.g.before_door(shop).unwrap();
+                    self.g.players.get_mut(&id).unwrap().motion = Motion { x, y, ..Motion::default() };
+                    self.g.players.get_mut(&id).unwrap().moved = true;
+                    self.g.rise(id);
+                }
+                ClientMsg::Travel(Goal::Isle(place_of(shop)))
+            }
             20..=22 => match self.below(6) {
                 0 | 1 => ClientMsg::Travel(Goal::Lake),
                 2 if !self.links.is_empty() => {
@@ -504,6 +542,7 @@ impl Storm {
                 known
             };
             assert_eq!(known(&view.pups), known(&here));
+            here.values().for_each(|p| assert_eq!(view.pups[&p.id].profile, p.profile, "{} shows something else", p.name));
             if ticked {
                 here.values().for_each(|p| assert_eq!(view.pups[&p.id].motion, p.motion, "{} is elsewhere", p.name));
             }
@@ -535,6 +574,7 @@ impl Storm {
         }
         for (owner, out) in &g.toys {
             assert_eq!(g.players[owner].place, out.place, "a toy is not where its owner is");
+            assert!(of_place(out.place).is_none(), "a toy on the floor of a shop");
             assert!(g.places.map(out.place).walkable(out.toy.x as i32, out.toy.y as i32));
         }
         for (from, offer) in &g.offers {
@@ -560,7 +600,7 @@ impl Storm {
 #[test]
 fn everybody_knows_their_own_place_and_no_other() {
     let mut seen = Seen::new();
-    for seed in 1..=4 {
+    for seed in 1..=6 {
         let mut storm = Storm::new(seed);
         for _ in 0..8 {
             for _ in 0..1000 {
@@ -574,7 +614,7 @@ fn everybody_knows_their_own_place_and_no_other() {
     }
     println!("{seen:?}");
     let often = [
-        ("visit", 300), ("built", 200), ("laid", 400), ("not built", 1000), ("door", 25), ("built by a guest", 500),
+        ("visit", 300), ("shop", 40), ("built", 200), ("laid", 400), ("not built", 1000), ("door", 25), ("built by a guest", 500),
         ("grown", 5), ("may build", 40),
         ("leashed", 5), ("caged", 3), ("freed", 8), ("pulled", 15), ("toy", 100), ("offer", 50), ("together", 10), ("caught", 5), ("bobber", 100), ("back", 50), 
         ("invited", 20), ("isles", 100), ("chat", 300), ("moved", 1000), ("left", 300),

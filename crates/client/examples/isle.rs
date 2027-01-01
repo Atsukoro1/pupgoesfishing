@@ -4,7 +4,7 @@
 use pup_client::art_props::{self, Sprite};
 use pup_client::art_walls;
 use pup_client::canvas::{Canvas, LIT, OPAQUE, bayer, mix, shade};
-use pup_client::ground::{Ground, SHADED, WORLD_H, WORLD_W};
+use pup_client::ground::{Ground, SHADED};
 use pup_client::light;
 use pup_shared::isle::{Edit, ITEMS, Isle, Make, NO_FISH, Rules, Thing, WALLS};
 use pup_shared::map::{Map, Prop, TILE, Tile, noise};
@@ -162,9 +162,9 @@ fn picture(map: &Map, [x0, y0, w, h]: [i32; 4]) -> Canvas {
     let ground = Ground::paint(map);
     let (sky, water) = (light::sky(720.0), light::water(720.0, 0.0));
     let mut c = Canvas::new(w, h);
-    let on_map = |p: &(i32, i32)| (0..WORLD_W).contains(&p.0) && (0..WORLD_H).contains(&p.1);
+    let on_map = |p: &(i32, i32)| ground.has(p.0, p.1);
     for (x, y) in (0..w * h).map(|n| (x0 + n % w, y0 + n / w)).filter(on_map) {
-        let i = (y * WORLD_W + x) as usize;
+        let i = ground.index(x, y);
         let ripple = ((noise(x, y * 2, 14, 7) - 0.5) * 36.0) as i32 + bayer(x, y) / 2 - 4;
         let color = match (ground.land[i], ground.depth[i] as i32) {
             (land, _) if land >= OPAQUE => land,
@@ -173,7 +173,7 @@ fn picture(map: &Map, [x0, y0, w, h]: [i32; 4]) -> Canvas {
                 sky[(level as usize).min(4)]
             }
             (shaded, depth) => {
-                let tones = &water[ground.warm[i] as usize * (light::WATER_STEPS - 1) / 255];
+                let tones = &water[light::water_step(ground.warm[i] as i32, 0)];
                 let color = tones[match depth + ripple {
                     ..=22 => 0,
                     ..=54 => 1,
@@ -190,7 +190,7 @@ fn picture(map: &Map, [x0, y0, w, h]: [i32; 4]) -> Canvas {
     }
     // Walls and things from back to front.
     let mut standing: Vec<(i32, i32, bool, Sprite)> = Vec::new();
-    for (tx, ty) in (0..96 * 72).map(|i| (i % 96, i / 96)) {
+    for (tx, ty) in (0..map.w * map.h).map(|i| (i % map.w, i / map.w)) {
         if let Some(wall) = map.wall(tx, ty) {
             let (x, y) = (tx * TILE + art_walls::FOOT.0, ty * TILE + art_walls::FOOT.1);
             standing.push((y, x, false, art_walls::draw(wall, map.wall_arms(tx, ty))));
@@ -209,7 +209,7 @@ fn picture(map: &Map, [x0, y0, w, h]: [i32; 4]) -> Canvas {
         c.draw(&s.art, x - foot - x0, y - s.foot.1 - y0, *flip);
         for &(col, row) in &s.roots {
             let (wx, wy) = (x - foot + if *flip { s.art.w - 1 - col } else { col }, y - s.foot.1 + row);
-            let soil = ground.land[((wy + 2) * WORLD_W + wx) as usize];
+            let soil = ground.land[ground.index(wx, wy + 2)];
             if soil >= OPAQUE && matches!(map.tile_at(wx, wy + 2), Tile::Moss | Tile::Bloom) {
                 for k in 0..(pup_shared::map::hash(wx, *y, 108) % 5) as i32 - 1 {
                     c.set(wx - x0, wy - y0 - k, shade(soil & 0xFF_FFFF, 94 + k * 9));

@@ -10,6 +10,7 @@
 <link rel="preload" href="pup.woff" as="font" type="font/woff" crossorigin>
 <link rel="preload" href="pup.wasm" as="fetch" type="application/wasm" crossorigin>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="plank.css">
 <link rel="stylesheet" href="creator.css">
 <link rel="stylesheet" href="toys.css">
 <link rel="stylesheet" href="book.css">
@@ -19,50 +20,39 @@
 <script type="module" src="main.js"></script>
 </head>
 <body class="starting">
-<canvas id="world" aria-label="The lake. Click water to cast, click land to walk."></canvas>
+<canvas id="world" tabindex="-1" aria-label="The lake. Click water to cast, click land to walk."></canvas>
 <div id="walkers" aria-hidden="true"></div>
 <div id="tags" aria-hidden="true"></div>
 
 <div id="hud">
-  <div class="corner hang left">
-    <div class="plate" id="clock" title="Time at the lake"><canvas width="36" height="16"></canvas><span></span></div>
-    <div class="plate" id="coins" title="Your coins"><i class="icon" data-icon="coin"></i><span>0</span></div>
-    <div class="plate" id="fullness" title="How many things stand here, and how many there is room for"><i class="icon" data-icon="chest"></i><span></span></div>
-  </div>
-  <nav class="corner hang right">
-    <button class="charm" data-open="creator" title="My pup (C)"><canvas width="28" height="28" id="myface"></canvas></button>
-    <button class="charm" data-open="book" title="Fish book (B)"><i class="icon big" data-icon="book"></i></button>
-    <button class="charm" data-open="toys" title="Toys (T)"><i class="icon big" data-icon="toys"></i></button>
-    <button class="charm" data-open="people" title="Pups here (P)"><i class="icon big" data-icon="pups"></i><b id="online">1</b></button>
-    <button class="charm" data-open="isles" title="Isles (I)"><i class="icon big" data-icon="isle"></i></button>
-    <button class="charm" id="mute" title="Sound on or off (M)" aria-pressed="false"><i class="icon big" data-icon="horn"></i></button>
-    <button class="charm" data-open="options" title="Options and help (O)"><i class="icon big" data-icon="cog"></i></button>
-    <button class="charm" id="build" title="Build (H)" aria-pressed="false" hidden><i class="icon big" data-icon="workshop"></i></button>
-  </nav>
-  <div class="corner left" id="chat">
+  <div id="chat">
     <ol id="chatlog" aria-live="polite"></ol>
     <button type="button" class="chip2" id="newer" hidden>New messages</button>
-    <button type="button" class="tool" id="talk" title="Say something (Enter)"><i class="icon" data-icon="talk"></i></button>
-    <div id="emotebar" hidden></div>
-    <form autocomplete="off">
-      <input id="say" maxlength="160" placeholder="Enter to chat" aria-label="Say something">
-      <button type="button" class="tool" id="emotes" title="Emotes (1–8)" aria-haspopup="true" aria-expanded="false"><i class="icon" data-icon="smile"></i></button>
-      <button class="tool main" id="send" aria-label="Send" hidden><i class="icon" data-icon="talk"></i></button>
-    </form>
   </div>
   <div id="asks"></div>
   <div id="holds"></div>
   <p id="call" role="status"></p>
-  <div class="corner right" id="actions">
+  <p id="hint"></p>
+  <nav id="plank" aria-label="Menu"></nav>
+  <div id="purse">
     <button type="button" id="goal" hidden></button>
-    <p id="hint"></p>
-    <div class="row">
-      <button class="round" id="sit" title="Sit or stand (X)"><i class="icon" data-icon="sit"></i></button>
-      <button class="round away" id="pull" title="Pull the line in (R)" disabled><i class="icon" data-icon="pull"></i><kbd aria-hidden="true">R</kbd></button>
-      <button class="round" id="act"><i class="icon"></i><b></b><kbd aria-hidden="true">Space</kbd></button>
-    </div>
+    <span id="clock"></span>
+    <span id="coins" title="Your coins"><i class="icon" data-icon="coin"></i><span>0</span></span>
+    <span id="fullness" title="How many things stand here, and how many there is room for"><i class="icon" data-icon="chest"></i><span></span></span>
   </div>
+  <button type="button" id="paw" title="Menu (Tab)" aria-expanded="false" aria-controls="plank"><i class="icon" data-icon="paw"></i></button>
+  <button type="button" id="act"><i class="icon" data-icon="reel"></i><b></b></button>
 </div>
+
+<form id="speech" autocomplete="off">
+  <div>
+    <input id="say" maxlength="160" placeholder="Say something" aria-label="Say something" enterkeyhint="send">
+    <button class="tool main" id="send" aria-label="Send" hidden><i class="icon" data-icon="talk"></i></button>
+  </div>
+  <div id="emotebar"></div>
+</form>
+
+<div id="answers" role="group" aria-label="What to answer" hidden></div>
 
 <section id="workbench" aria-label="Building" hidden></section>
 

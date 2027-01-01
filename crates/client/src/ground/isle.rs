@@ -9,8 +9,13 @@
 //! come out as if everything had been.
 
 use super::*;
-use pup_shared::isle::{AREA, CORNER};
+use crate::theme::of_isle;
+use pup_shared::isle::{AREA, CORNER, H, W};
 use wide::f32x4;
+
+/// The size of an isle in pixels.
+const WORLD_W: i32 = W * TILE;
+const WORLD_H: i32 = H * TILE;
 
 /// What a pixel shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -192,7 +197,7 @@ const ROCK_REACH: i32 = 6;
 
 /// `noise` for the pixels of a tile and some rows around it. Much faster than
 /// one by one, because the corners of its cells are only looked up once.
-fn sheet<const N: usize>(x0: i32, y0: i32, cell: i32, seed: u32) -> [[f32; TILE as usize]; N] {
+pub(super) fn sheet<const N: usize>(x0: i32, y0: i32, cell: i32, seed: u32) -> [[f32; TILE as usize]; N] {
     let smooth = |v: i32| {
         let t = v.rem_euclid(cell) as f32 / cell as f32;
         t * t * (3.0 - 2.0 * t)
@@ -202,9 +207,11 @@ fn sheet<const N: usize>(x0: i32, y0: i32, cell: i32, seed: u32) -> [[f32; TILE 
         let x = x0 + n as i32;
         ((x.div_euclid(cell) - first) as usize, smooth(x))
     });
-    // Cells are at least 4 pixels wide, so there are at most six corners.
+    // Cells are at least 3 pixels wide, so there are at most seven corners.
+    let last = across[TILE as usize - 1].0 + 1;
     let row = |gy: i32| -> [f32; TILE as usize] {
-        let corners: [f32; 6] = std::array::from_fn(|n| (hash(first + n as i32, gy, seed) >> 16) as f32 / 65536.0);
+        let corner = |n: usize| if n > last { 0.0 } else { (hash(first + n as i32, gy, seed) >> 16) as f32 / 65536.0 };
+        let corners: [f32; 7] = std::array::from_fn(corner);
         across.map(|(n, t)| corners[n] + (corners[n + 1] - corners[n]) * t)
     };
     let mut gy = y0.div_euclid(cell);
@@ -232,7 +239,7 @@ fn bends(tx: i32, ty: i32) -> [[(f32, f32); TILE as usize]; TILE as usize] {
 }
 
 /// `layer` for the pixels of a tile and the two rows above it.
-fn layers_of(tx: i32, ty: i32) -> [[u8; TILE as usize]; TILE as usize + 2] {
+pub(super) fn layers_of(tx: i32, ty: i32) -> [[u8; TILE as usize]; TILE as usize + 2] {
     let (x, y) = (tx * TILE, ty * TILE - 2);
     let blades: [usize; TILE as usize] = std::array::from_fn(|n| blade(x + n as i32) as usize);
     let (a, b, c) = (sheet::<24>(x, y, 54, 57), sheet::<24>(x, y, 21, 58), sheet::<24>(x, y, 8, 59));
@@ -403,14 +410,20 @@ fn vote(cells: &[[Cell; 5]; 5], place: [(i32, f32); 2]) -> Spot {
 const SOIL: Sides<5> = Sides {
     cold: [0x2B2F5E, 0x3B4072, 0x4B5185, 0x5F6799, 0x7A83B1],
     warm: [0x673249, 0x7F4350, 0x97575A, 0xAE6E64, 0xC78B78],
+    // There are none on the third island.
+    own: [0; _],
 };
 const SNOW: Sides<4> = Sides {
     cold: [0x9DB4E2, 0xC4D6F3, 0xE2ECFB, 0xF6FAFF],
     warm: [0xB79FDC, 0xD9CAF0, 0xF2E9F7, 0xFFFCF8],
+    // There are none on the third island.
+    own: [0; _],
 };
 const SLABS: Sides<5> = Sides {
     cold: [0x4F5E98, 0x8094C6, 0x93A7D6, 0xA8BBE4, 0xC6D6F4],
     warm: [0x8A5478, 0xCB9DB4, 0xD9AFBE, 0xE6C2C8, 0xF6DEDA],
+    // There are none on the third island.
+    own: [0; _],
 };
 /// Gap, dark, middle and light.
 const BOARDS: [[u32; 4]; 4] = [
@@ -745,13 +758,13 @@ impl Ground {
             trees: trees(map),
             climate,
         };
-        let warm = vec![(climate * 255.0) as u8; size];
-        let mut g = Ground { land: vec![0; size], depth: vec![0; size], warm, plan: None };
+        let warm = vec![of_isle(climate); size];
+        let mut g = Ground { w: WORLD_W, h: WORLD_H, land: vec![0; size], depth: vec![0; size], warm, plan: None, hanging: Vec::new() };
         let mut solid = Blocks::none();
         for (tx, ty) in (0..W * H).map(|i| (i % W, i / W)).filter(|t| may_show(t.0, t.1)) {
             // Warmer and cooler places, as far as the climate allows.
             for ((x, y), n) in pixels(tx, ty).zip(sheet::<16>(tx * TILE, ty * TILE, 58, 145).iter().flatten()) {
-                g.warm[(y * WORLD_W + x) as usize] = ((climate + (n - 0.5) * 0.24).clamp(0.0, 1.0) * 255.0) as u8;
+                g.warm[(y * WORLD_W + x) as usize] = of_isle(climate + (n - 0.5) * 0.24);
             }
             if around(tx, ty, REACH).any(|(x, y)| map.tile(x, y) != Tile::Void) {
                 plan.settle(tx, ty);
@@ -887,7 +900,7 @@ impl Ground {
                 let base = plan.color(x, y, in_steps(warm as f32 / 256.0, x, y), around, &layer);
                 // Even a small meadow is full of flowers.
                 let least = if tile == Tile::Bloom { 66 } else { 26 };
-                draw_detail((x, y), r, (tile, least), base, warm > 128, |x, y, color| self.put_in(blocks, x, y, color));
+                draw_detail((x, y), r, (tile, least), base, warm, |x, y, color| self.put_in(blocks, x, y, color));
             }
         }
         // A meadow of a single tile always has two flowers.
@@ -897,7 +910,7 @@ impl Ground {
             for (x, y) in [(tx * TILE + 6, ty * TILE + 5), (tx * TILE + 10, ty * TILE + 10)] {
                 let warm = self.warm_at(x, y);
                 let put = |x: i32, y: i32, color: u32| self.put_in(blocks, x, y, color);
-                draw_detail((x, y), 0, (Tile::Bloom, 26), BLOOM.at(2, warm), warm > 128, put);
+                draw_detail((x, y), 0, (Tile::Bloom, 26), BLOOM.at(2, warm), warm, put);
             }
         }
     }

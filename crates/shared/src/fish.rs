@@ -316,7 +316,7 @@ pub const RAIN: usize = 8;
 
 pub struct Chapter {
     pub title: &'static str,
-    /// Where its fish are at home, see `map::HOMES`.
+    /// Where its fish are at home, see `homes` in the files of `map/`.
     pub home: &'static str,
     /// A line shows for every quarter of the chapter that was caught.
     pub verse: [&'static str; 4],
@@ -328,7 +328,7 @@ pub struct Chapter {
 pub const CHAPTERS: [Chapter; 10] = [
     Chapter {
         title: "The Lake", mascot: 43,
-        home: "At home in the quiet north-west of the lake.",
+        home: "At home in the quiet north of the warm lake.",
         verse: [
             "Carp find food with their barbels, which can taste.",
             "A tench hides in the mud while the lake is frozen over.",
@@ -358,7 +358,7 @@ pub const CHAPTERS: [Chapter; 10] = [
     },
     Chapter {
         title: "The Amazon", mascot: 341,
-        home: "At home under the autumn trees west of the dock.",
+        home: "At home under the autumn trees on both sides of the dock.",
         verse: [
             "Discus feed their young with the skin of their sides.",
             "The stripe of a neon tetra fades while it sleeps.",
@@ -368,7 +368,7 @@ pub const CHAPTERS: [Chapter; 10] = [
     },
     Chapter {
         title: "African Waters", mascot: 407,
-        home: "At home in the bay in front of the fire.",
+        home: "At home in the lantern harbour, along the quay.",
         verse: [
             "Many cichlids carry their eggs in the mouth.",
             "An elephantnose fish finds its way with weak electricity.",
@@ -388,7 +388,7 @@ pub const CHAPTERS: [Chapter; 10] = [
     },
     Chapter {
         title: "Cold Seas", mascot: 604,
-        home: "At home by the whale bones and below the crystals.",
+        home: "At home on the cold island, by the bones and below the crystals.",
         verse: [
             "Icefish have clear blood, without any red in it.",
             "Salmon find the river they were born in by its smell.",
@@ -398,7 +398,7 @@ pub const CHAPTERS: [Chapter; 10] = [
     },
     Chapter {
         title: "The Coral Reef", mascot: 702,
-        home: "At home in the bay that the stones look at.",
+        home: "At home in the harbour, where the water runs over the edge.",
         verse: [
             "All clownfish are born male. Some become female later.",
             "Cleaner wrasses have customers who wait in line.",

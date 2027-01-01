@@ -5,7 +5,7 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 const RARITIES: [Rarity; 5] = [Common, Uncommon, Rare, Epic, Legendary];
-/// Kinds of water in the home of every chapter, see `map::HOMES`.
+/// Kinds of water in the home of every chapter, see `Island::homes`.
 const WATERS: [u8; 10] = [AZ, AZ, S | D, AZ, S | D, D, S | D, S | D, AZ, S | D];
 
 fn distance(a: u32, b: u32) -> i32 {

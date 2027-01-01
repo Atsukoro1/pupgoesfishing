@@ -1,16 +1,20 @@
 //! Messages between the browser and the server: one message per WebSocket
 //! binary frame, a tag byte followed by little-endian fields.
 
+use crate::boat::{Boat, HEADINGS};
+use crate::byname::{Earned, Profile, SHOWN, Shown};
+use crate::drift::Run;
 use crate::chess::{CHESS_BYTES, Chess};
 use crate::hold::is_hold;
 use crate::isle::{Edit, MAX_MANY, MAX_TILES, Thing};
 use crate::look::{LOOK_BYTES, Look};
+use crate::sleeper::{Does, Nap};
 use crate::together::DEEDS;
 use crate::toys::{self, Act, Board, FOUR_H, FOUR_W, Four, Outcome, Placed, State, TAPES, Table};
 use crate::voice::{VOICE_BYTES, Voice};
 
 /// Raise this whenever a message changes. Old clients are asked to reload.
-pub const VERSION: u8 = 8;
+pub const VERSION: u8 = 15;
 pub const MAX_NAME_CHARS: usize = 16;
 pub const MAX_CHAT_CHARS: usize = 160;
 /// Largest frame the server accepts from a browser.
@@ -51,6 +55,7 @@ pub struct Player {
     pub name: String,
     pub look: Look,
     pub voice: Voice,
+    pub profile: Profile,
     pub motion: Motion,
     pub bobber: Option<(u16, u16)>,
 }
@@ -64,11 +69,27 @@ pub struct LogEntry {
     pub shinies: u16,
 }
 
+/// A fish that swims around the lake with the float of a pup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stray {
+    /// Whose float it is.
+    pub who: u32,
+    pub name: String,
+    /// The colour of the float.
+    pub color: u32,
+    pub rarity: u8,
+    pub shadow: u8,
+    pub run: Run,
+    /// The pup whose line it took. It stays where it is until that is over.
+    pub held: Option<u32>,
+}
+
 /// Where a pup wants to go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Goal {
     Lake,
-    /// The isle of the pup with this `who`, also the player's own.
+    /// The isle of the pup with this `who`, also the player's own. Or the shop
+    /// behind the door where the pup stands, see `room::place_of`.
     Isle(u32),
     /// The isle that an invitation link leads to.
     Link(String),
@@ -162,6 +183,24 @@ pub enum ClientMsg {
     /// Lets a pup off the leash or out of the cage: the one who holds it, or
     /// the pup itself.
     Free(u32),
+    /// Puts a row of `byname::BYNAMES` under the name, or `byname::NONE`.
+    Wear(u8),
+    /// What the pup says when somebody clicks it.
+    Says(String),
+    /// The player was told of a fish that came home, see `ServerMsg::Home`.
+    Heard,
+    /// The species to show to others, or none for the rarest.
+    Show(Vec<u16>),
+    /// Rings the bell of the tower before which the pup stands.
+    Ring,
+    /// Rents a boat at the mooring where the pup stands.
+    Rent,
+    /// The pup that rows takes its boat there; `rows` while the oars move.
+    Row { x: u16, y: u16, heading: u8, rows: bool },
+    /// Gets out of the boat, onto the quay at the nearest mooring.
+    Ashore,
+    /// Scratches an ear of the sleeper for a moment, see `sleeper::SCRATCH_MS`.
+    Scratch { ear: u8 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,6 +214,7 @@ pub enum ServerMsg {
         coins: u32,
         owned: Vec<(u8, u8)>,
         log: Vec<LogEntry>,
+        bynames: Vec<Earned>,
     },
     /// The server closes the connection after this.
     Refused(String),
@@ -185,7 +225,10 @@ pub enum ServerMsg {
     /// The server did not accept a move; go back to this position.
     MoveBack(Motion),
     Bobber { id: u32, at: Option<(u16, u16)> },
-    Bite { seed: u32, at_least: u8 },
+    /// Something is on the line of the player. `shadow` is half the length of its
+    /// shadow, see `Catch::shadow`. `stray` tells whose float it has, and how
+    /// often it got away.
+    Bite { seed: u32, rarity: u8, shadow: u8, stray: Option<(u32, u8)> },
     /// The bite or reel ended without a fish for this player. From now on the
     /// pup fishes `alone`: slowly, but it lands what bites by itself.
     BiteOver { alone: bool },
@@ -241,6 +284,29 @@ pub enum ServerMsg {
     Freed { id: u32, slipped: bool },
     /// The leash pulls this player here.
     Pulled(Motion),
+    /// A pup earned a byname just now.
+    Earned { id: u32, what: Earned },
+    /// What a pup shows of itself changed. A new smell follows from `Caught`.
+    Profile { id: u32, profile: Profile },
+    /// What is on a line now, as rarity and shadow, or that it got away. To its
+    /// own player it means that something rarer took the line. Others hear only
+    /// of what is at least rare.
+    Hooked { id: u32, fish: Option<(u8, u8)> },
+    /// The floats that fish drag around the lake, all of them.
+    Strays(Vec<Stray>),
+    /// Somebody landed the fish that had the player's float, `who` is called `by`.
+    /// `entry` is what the book says now.
+    Home { who: u32, by: String, size_mm: u16, shiny: bool, entry: LogEntry },
+    /// Somebody has rung the bell of the harbour.
+    Bell,
+    /// Boats that came or went on, each with everybody in it.
+    Boats(Vec<Boat>),
+    /// A pup got out of a boat and stands there now. Its own boat is gone.
+    Ashore { id: u32, at: Motion },
+    /// The player's boat cannot be where the browser says.
+    RowBack(Boat),
+    /// The big sleeper does something else now, or other paws scratch it.
+    Sleeper(Nap),
 }
 
 /// Removes control characters and extra spaces and limits the length.
@@ -289,6 +355,25 @@ impl Out {
     fn voice(mut self, voice: &Voice) -> Self {
         self.0.extend(voice.to_bytes());
         self
+    }
+    fn stray(self, s: &Stray) -> Self {
+        let Run { at, since, dash } = s.run;
+        let out = self.u32(s.who).str(&s.name).u32(s.color).u8(s.rarity).u8(s.shadow);
+        // No pup has the number 0.
+        out.u16(at.0).u16(at.1).u64(since).u8(dash as u8).u32(s.held.unwrap_or(0))
+    }
+    fn boat(self, b: &Boat) -> Self {
+        // No pup has the number 0.
+        self.u32(b.rower).u32(b.guest.unwrap_or(0)).u16(b.x).u16(b.y).u8(b.heading).u8(b.rows as u8)
+    }
+    fn earned(self, it: &Earned) -> Self {
+        self.u8(it.row).u64(it.ms).str(&it.friend)
+    }
+    fn profile(self, p: &Profile) -> Self {
+        self.u8(p.byname)
+            .u16(p.smell.unwrap_or(u16::MAX))
+            .str(&p.says)
+            .list(&p.shows, |o, s| o.u16(s.species).u16(s.best_mm).u8(s.shiny as u8))
     }
     /// A small number that may be missing.
     fn maybe(self, v: Option<u8>) -> Self {
@@ -423,6 +508,41 @@ impl In<'_> {
     }
     fn voice(&mut self) -> Option<Voice> {
         Voice::from_bytes(&self.bytes::<VOICE_BYTES>()?)
+    }
+    fn stray(&mut self) -> Option<Stray> {
+        Some(Stray {
+            who: self.u32()?,
+            name: self.str()?,
+            color: self.u32()?,
+            rarity: self.u8()?,
+            shadow: self.u8()?,
+            run: Run { at: (self.u16()?, self.u16()?), since: self.u64()?, dash: self.bool()? },
+            held: self.u32().map(|id| (id != 0).then_some(id))?,
+        })
+    }
+    fn boat(&mut self) -> Option<Boat> {
+        Some(Boat {
+            rower: self.u32()?,
+            guest: self.u32().map(|id| (id != 0).then_some(id))?,
+            x: self.u16()?,
+            y: self.u16()?,
+            heading: self.heading()?,
+            rows: self.bool()?,
+        })
+    }
+    fn heading(&mut self) -> Option<u8> {
+        self.u8().filter(|n| *n < HEADINGS)
+    }
+    fn earned(&mut self) -> Option<Earned> {
+        Some(Earned { row: self.u8()?, ms: self.u64()?, friend: self.str()? })
+    }
+    fn profile(&mut self) -> Option<Profile> {
+        Some(Profile {
+            byname: self.u8()?,
+            smell: self.u16().map(|n| (n != u16::MAX).then_some(n))?,
+            says: self.str()?,
+            shows: self.list(|r| Some(Shown { species: r.u16()?, best_mm: r.u16()?, shiny: r.bool()? }))?,
+        })
     }
     fn deed(&mut self) -> Option<u8> {
         self.u8().filter(|d| (*d as usize) < DEEDS.len())
@@ -577,6 +697,15 @@ impl ClientMsg {
             Self::NewLink => Out::tag(22),
             Self::AskIsles => Out::tag(23),
             Self::Free(id) => Out::tag(24).u32(*id),
+            Self::Wear(row) => Out::tag(25).u8(*row),
+            Self::Says(text) => Out::tag(26).str(text),
+            Self::Show(fish) => Out::tag(27).list(fish, |o, id| o.u16(*id)),
+            Self::Heard => Out::tag(28),
+            Self::Ring => Out::tag(29),
+            Self::Rent => Out::tag(30),
+            Self::Row { x, y, heading, rows } => Out::tag(31).u16(*x).u16(*y).u8(*heading).u8(*rows as u8),
+            Self::Ashore => Out::tag(32),
+            Self::Scratch { ear } => Out::tag(40).u8(*ear),
         }
         .0
     }
@@ -615,6 +744,15 @@ impl ClientMsg {
             22 => Self::NewLink,
             23 => Self::AskIsles,
             24 => Self::Free(r.u32()?),
+            25 => Self::Wear(r.u8()?),
+            26 => Self::Says(r.str()?),
+            27 => Self::Show(r.list(|r| r.u16()).filter(|fish| fish.len() <= SHOWN)?),
+            28 => Self::Heard,
+            29 => Self::Ring,
+            30 => Self::Rent,
+            31 => Self::Row { x: r.u16()?, y: r.u16()?, heading: r.heading()?, rows: r.bool()? },
+            32 => Self::Ashore,
+            40 => Self::Scratch { ear: r.u8().filter(|ear| *ear < 2)? },
             _ => return None,
         };
         r.end(msg)
@@ -624,7 +762,7 @@ impl ClientMsg {
 impl ServerMsg {
     pub fn encode(&self) -> Vec<u8> {
         match self {
-            Self::Welcome { id, code, server_ms, raining, coins, owned, log } => Out::tag(0)
+            Self::Welcome { id, code, server_ms, raining, coins, owned, log, bynames } => Out::tag(0)
                 .u32(*id)
                 .str(code)
                 .u64(*server_ms)
@@ -633,7 +771,8 @@ impl ServerMsg {
                 .list(owned, |o, (slot, row)| o.u8(*slot).u8(*row))
                 .list(log, |o, e| {
                     o.u16(e.species).u32(e.count).u16(e.best_mm).u16(e.shinies)
-                }),
+                })
+                .list(bynames, |o, it| o.earned(it)),
             Self::Refused(why) => Out::tag(1).str(why),
             Self::Player(p) => Out::tag(2)
                 .u32(p.id)
@@ -641,13 +780,18 @@ impl ServerMsg {
                 .str(&p.name)
                 .look(&p.look)
                 .voice(&p.voice)
+                .profile(&p.profile)
                 .motion(&p.motion)
                 .spot(p.bobber),
             Self::Left(id) => Out::tag(3).u32(*id),
             Self::Moved(list) => Out::tag(4).list(list, |o, (id, m)| o.u32(*id).motion(m)),
             Self::MoveBack(m) => Out::tag(5).motion(m),
             Self::Bobber { id, at } => Out::tag(6).u32(*id).spot(*at),
-            Self::Bite { seed, at_least } => Out::tag(7).u32(*seed).u8(*at_least),
+            Self::Bite { seed, rarity, shadow, stray } => {
+                // No account has the number 0.
+                let (who, tired) = stray.unwrap_or_default();
+                Out::tag(7).u32(*seed).u8(*rarity).u8(*shadow).u32(who).u8(tired)
+            }
             Self::BiteOver { alone } => Out::tag(8).u8(*alone as u8),
             Self::Caught { id, species, size_mm, shiny } => {
                 Out::tag(9).u32(*id).u16(*species).u16(*size_mm).u8(*shiny as u8)
@@ -683,6 +827,27 @@ impl ServerMsg {
             Self::Held { id, by, kind, new } => Out::tag(27).u32(*id).u32(*by).u8(*kind).u8(*new as u8),
             Self::Freed { id, slipped } => Out::tag(28).u32(*id).u8(*slipped as u8),
             Self::Pulled(m) => Out::tag(29).motion(m),
+            Self::Earned { id, what } => Out::tag(32).u32(*id).earned(what),
+            Self::Profile { id, profile } => Out::tag(33).u32(*id).profile(profile),
+            Self::Hooked { id, fish } => {
+                let (rarity, shadow) = fish.unwrap_or((u8::MAX, 0));
+                Out::tag(34).u32(*id).u8(rarity).u8(shadow)
+            }
+            Self::Strays(strays) => Out::tag(35).list(strays, |o, s| o.stray(s)),
+            Self::Boats(boats) => Out::tag(38).list(boats, |o, b| o.boat(b)),
+            Self::Ashore { id, at } => Out::tag(39).u32(*id).motion(at),
+            Self::RowBack(boat) => Out::tag(40).boat(boat),
+            Self::Home { who, by, size_mm, shiny, entry: e } => Out::tag(36)
+                .u32(*who)
+                .str(by)
+                .u16(*size_mm)
+                .u8(*shiny as u8)
+                .u16(e.species)
+                .u32(e.count)
+                .u16(e.best_mm)
+                .u16(e.shinies),
+            Self::Bell => Out::tag(37),
+            Self::Sleeper(nap) => Out::tag(50).u32(nap.paws[0]).u32(nap.paws[1]).u8(nap.does as u8).u64(nap.since),
         }
         .0
     }
@@ -705,6 +870,7 @@ impl ServerMsg {
                         shinies: r.u16()?,
                     })
                 })?,
+                bynames: r.list(|r| r.earned())?,
             },
             1 => Self::Refused(r.str()?),
             2 => Self::Player(Player {
@@ -713,6 +879,7 @@ impl ServerMsg {
                 name: r.str()?,
                 look: r.look()?,
                 voice: r.voice()?,
+                profile: r.profile()?,
                 motion: r.motion()?,
                 bobber: r.spot()?,
             }),
@@ -720,7 +887,11 @@ impl ServerMsg {
             4 => Self::Moved(r.list(|r| Some((r.u32()?, r.motion()?)))?),
             5 => Self::MoveBack(r.motion()?),
             6 => Self::Bobber { id: r.u32()?, at: r.spot()? },
-            7 => Self::Bite { seed: r.u32()?, at_least: r.u8()? },
+            7 => {
+                let (seed, rarity, shadow) = (r.u32()?, r.u8()?, r.u8()?);
+                let stray = (r.u32()?, r.u8()?);
+                Self::Bite { seed, rarity, shadow, stray: (stray.0 != 0).then_some(stray) }
+            }
             8 => Self::BiteOver { alone: r.bool()? },
             9 => Self::Caught {
                 id: r.u32()?,
@@ -762,6 +933,29 @@ impl ServerMsg {
             27 => Self::Held { id: r.u32()?, by: r.u32()?, kind: r.hold()?, new: r.bool()? },
             28 => Self::Freed { id: r.u32()?, slipped: r.bool()? },
             29 => Self::Pulled(r.motion()?),
+            32 => Self::Earned { id: r.u32()?, what: r.earned()? },
+            33 => Self::Profile { id: r.u32()?, profile: r.profile()? },
+            34 => {
+                let (id, rarity, shadow) = (r.u32()?, r.u8()?, r.u8()?);
+                Self::Hooked { id, fish: (rarity != u8::MAX).then_some((rarity, shadow)) }
+            }
+            35 => Self::Strays(r.list(In::stray)?),
+            38 => Self::Boats(r.list(In::boat)?),
+            39 => Self::Ashore { id: r.u32()?, at: r.motion()? },
+            40 => Self::RowBack(r.boat()?),
+            36 => Self::Home {
+                who: r.u32()?,
+                by: r.str()?,
+                size_mm: r.u16()?,
+                shiny: r.bool()?,
+                entry: LogEntry { species: r.u16()?, count: r.u32()?, best_mm: r.u16()?, shinies: r.u16()? },
+            },
+            37 => Self::Bell,
+            50 => Self::Sleeper(Nap {
+                paws: [r.u32()?, r.u32()?],
+                does: *Does::ALL.get(r.u8()? as usize)?,
+                since: r.u64()?,
+            }),
             _ => return None,
         };
         r.end(msg)
@@ -788,6 +982,16 @@ mod tests {
             ClientMsg::Offer { to: 70_000, deed: 1 },
             ClientMsg::Answer { from: 9, deed: 2, yes: true },
             ClientMsg::Free(70_000),
+            ClientMsg::Wear(3),
+            ClientMsg::Says("zeptej se na žraloka".into()),
+            ClientMsg::Show(vec![700, 3, 999]),
+            ClientMsg::Heard,
+            ClientMsg::Ring,
+            ClientMsg::Rent,
+            ClientMsg::Row { x: 1900, y: 1400, heading: 7, rows: true },
+            ClientMsg::Ashore,
+            ClientMsg::Show(vec![]),
+            ClientMsg::Scratch { ear: 1 },
             ClientMsg::Buy { slot: 2, row: 7 },
             ClientMsg::SetLook(crate::look::presets()[5].1),
             ClientMsg::Rename("Rex".into()),
@@ -846,6 +1050,9 @@ mod tests {
 
     fn server_messages() -> Vec<ServerMsg> {
         let entry = LogEntry { species: 99, count: 100_000, best_mm: 900, shinies: 2 };
+        let earned = Earned { row: 10, ms: u64::MAX / 3, friend: "Žofka".into() };
+        let shown = Shown { species: 700, best_mm: 4100, shiny: true };
+        let profile = Profile { byname: 10, smell: Some(99), says: "haf".into(), shows: vec![shown; SHOWN] };
         vec![
             ServerMsg::Welcome {
                 id: 5,
@@ -855,7 +1062,10 @@ mod tests {
                 coins: 77,
                 owned: vec![(1, 2), (3, 4)],
                 log: vec![entry],
+                bynames: vec![earned.clone()],
             },
+            ServerMsg::Earned { id: 9, what: earned },
+            ServerMsg::Profile { id: 9, profile: Profile::default() },
             ServerMsg::Refused("reload".into()),
             ServerMsg::Player(Player {
                 id: 9,
@@ -863,6 +1073,7 @@ mod tests {
                 name: "Rex".into(),
                 look: crate::look::presets()[3].1,
                 voice: Voice::of(9),
+                profile,
                 motion: M,
                 bobber: Some((10, 20)),
             }),
@@ -870,7 +1081,34 @@ mod tests {
             ServerMsg::Moved(vec![(1, M), (2, Motion::default())]),
             ServerMsg::MoveBack(M),
             ServerMsg::Bobber { id: 9, at: None },
-            ServerMsg::Bite { seed: 0xDEAD_BEEF, at_least: 3 },
+            ServerMsg::Bite { seed: 0xDEAD_BEEF, rarity: 3, shadow: 17, stray: None },
+            ServerMsg::Bite { seed: 1, rarity: 4, shadow: 20, stray: Some((7, 2)) },
+            ServerMsg::Strays(vec![Stray {
+                who: 7,
+                name: "Žofka".into(),
+                color: 0xEC7867,
+                rarity: 4,
+                shadow: 20,
+                run: Run { at: (800, 634), since: 1 << 41, dash: true },
+                held: Some(9),
+            }]),
+            ServerMsg::Home {
+                who: 9,
+                by: "Rex".into(),
+                size_mm: 900,
+                shiny: true,
+                entry: LogEntry { species: 700, count: 2, best_mm: 1200, shinies: 1 },
+            },
+            ServerMsg::Bell,
+            ServerMsg::Boats(vec![
+                Boat { rower: 9, guest: None, x: 1900, y: 1400, heading: 7, rows: true },
+                Boat { rower: 7, guest: Some(8), x: 1, y: 2, heading: 0, rows: false },
+            ]),
+            ServerMsg::Ashore { id: 9, at: M },
+            ServerMsg::RowBack(Boat { rower: 9, guest: Some(7), x: 1900, y: 1400, heading: 3, rows: false }),
+            ServerMsg::Hooked { id: 9, fish: Some((4, 22)) },
+            ServerMsg::Hooked { id: 9, fish: None },
+            ServerMsg::Sleeper(Nap { paws: [9, 0], does: Does::Sighs, since: 1 << 41 }),
             ServerMsg::BiteOver { alone: true },
             ServerMsg::Caught { id: 9, species: 42, size_mm: 512, shiny: true },
             ServerMsg::Coins(12),

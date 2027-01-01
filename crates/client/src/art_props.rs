@@ -1,6 +1,7 @@
 //! Everything that grows, stands or sleeps on the island.
 
 use crate::art_decor;
+use crate::art_sleeper::{self, Pose};
 use crate::canvas::{Canvas, bayer, mix};
 use pup_shared::map::{LARGE, MEDIUM, Prop, SIZES, SMALL, hash, noise};
 use std::f32::consts::{PI, TAU};
@@ -29,8 +30,10 @@ pub fn looks(kind: Prop) -> usize {
         Prop::Mushroom => 3 * sizes,
         Prop::BoneTree => sizes,
         Prop::Crystal => 2 * sizes,
-        Prop::Tuft | Prop::Islet => 8,
+        Prop::Tuft => 12,
+        Prop::Islet => 8,
         Prop::Rock | Prop::Watcher | Prop::Rib | Prop::Lantern | Prop::Cushion => 4,
+        Prop::Post => 3,
         Prop::Willow | Prop::Skull | Prop::Sign | Prop::Fire | Prop::MoonBench | Prop::PaperBoat
         | Prop::Door | Prop::Stairs | Prop::MoonTree | Prop::Sleeper => 1,
         _ => art_decor::looks(kind),
@@ -63,6 +66,7 @@ pub fn draw(kind: Prop, look: usize) -> Sprite {
         Prop::Tuft => tuft(look),
         Prop::Rock => rock(look),
         Prop::Lantern => lantern(look),
+        Prop::Post => post(look),
         Prop::Sign => sign(),
         Prop::Crystal => crystal([&ICE, &LILAC][colour.min(1)], size),
         Prop::BoneTree => bone_tree(size),
@@ -75,7 +79,7 @@ pub fn draw(kind: Prop, look: usize) -> Sprite {
         Prop::Fire => fire(),
         Prop::Cushion => cushion(look),
         Prop::MoonBench => moon_bench(),
-        Prop::Sleeper => sleeper(),
+        Prop::Sleeper => art_sleeper::draw(Pose::default()),
         Prop::PaperBoat => paper_boat(),
         Prop::Islet => islet(look),
         _ => art_decor::draw(kind, look),
@@ -88,7 +92,7 @@ pub fn sprite(mut art: Canvas, foot: (i32, i32), sway: f32, shadow: i32) -> Spri
 }
 
 impl Sprite {
-    fn hovering(mut self, rows: i32, by: f32) -> Self {
+    pub(crate) fn hovering(mut self, rows: i32, by: f32) -> Self {
         self.hover = (rows, by);
         self
     }
@@ -432,13 +436,15 @@ fn spiral(tones: &Tones, light: u32, size: u8) -> Sprite {
 }
 
 /// Low plants. Without an outline, because they belong to the ground.
-/// 0 to 3 are warm grass and flowers, 4 to 7 frosted grass and snowdrops.
+/// 0 to 3 are warm grass and flowers, 4 to 7 frosted grass and snowdrops, 8 to
+/// 11 what grows in the harbour.
 fn tuft(look: usize) -> Sprite {
     const WARM: Tones = [0x9A4A66, 0xBE6278, 0xE08C8C, 0xF8BFA2, 0xFFEBCD];
     const COLD: Tones = [0x33427A, 0x4C619C, 0x7892C4, 0xB4CDEA, 0xF2FAFF];
     let mut c = Canvas::new(32, 24);
-    let cold = look >= 4;
-    let tones = if cold { &COLD } else { &WARM };
+    const SAGE: Tones = [0x3C5552, 0x54705E, 0x76906A, 0xA4B482, 0xE0DCAE];
+    let cold = (4..8).contains(&look);
+    let tones = [&WARM, &COLD, &SAGE][look / 4 % 3];
     let flowers = look % 4 >= 2;
     let seed = 500 + look as u32;
     let count = if flowers { 7 } else { 11 };
@@ -464,9 +470,13 @@ fn tuft(look: usize) -> Sprite {
         }
     }
     if flowers && !cold {
-        let (petal, heart) = if look % 2 == 0 { (0xFFF3E0, 0xFFC24A) } else { (0xFFD07A, 0xE8703C) };
+        let (petal, heart) = match (look % 2, look < 4) {
+            (0, _) => (0xFFF3E0, 0xFFC24A),
+            (_, true) => (0xFFD07A, 0xE8703C),
+            _ => (0xD9B4E4, 0xFFE0A0),
+        };
         for (x, y) in [(8, 12), (16, 7), (23, 11), (13, 15), (20, 16)] {
-            c.line((15 + (x - 15) / 3, 20), (x, y + 1), WARM[0]);
+            c.line((15 + (x - 15) / 3, 20), (x, y + 1), tones[0]);
             for (dx, dy) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
                 c.set(x + dx, y + dy, petal);
             }
@@ -561,6 +571,49 @@ fn lantern(variant: usize) -> Sprite {
         }
     }
     sprite(c, (12, 51), 0.8, 5).hovering(40, 1.8)
+}
+
+/// The post at the end of a bridge, with a light that hangs from its bent tip:
+/// of wood, of ice, and of the dark wood of the harbour.
+fn post(realm: usize) -> Sprite {
+    let mut c = Canvas::new(36, 58);
+    let wood: Tones = [PLUM, ICE, [0x4A2E38, 0x6E4844, 0x966A54, 0xBE9270, 0xE8C69C]][realm % 3];
+    let lamp: Tones = [
+        [0xC9603C, 0xF0913F, 0xFFBE5C, 0xFFE08E, 0xFFF9DC],
+        [0x3A6FC4, 0x55A6E6, 0x86D6F6, 0xBDF2FF, 0xF4FFFF],
+        [0xC98A3C, 0xEDB24C, 0xFFD479, 0xFFEBAA, 0xFFFBE4],
+    ][realm % 3];
+    // Up, and over in a curl to the side.
+    tube(&mut c, &wood, 120, |t| {
+        if t < 0.62 {
+            (12.0, 52.0 - t / 0.62 * 36.0, 3.0 - t * 1.2)
+        } else {
+            let a = (t - 0.62) / 0.38 * PI;
+            (17.0 - a.cos() * 5.0, 16.0 - a.sin() * 7.5, 2.1 - (t - 0.62) * 2.0)
+        }
+    });
+    // The ropes are wound around it.
+    for (y, n) in (29..36).zip(0..) {
+        for x in 9..16 {
+            c.set(x, y, if (x + n) % 3 == 0 { 0x8C6070 } else if n % 2 == 0 { 0xF3DDBE } else { 0xD3AC8C });
+        }
+    }
+    c.rect(22, 16, 1, 5, wood[1]);
+    for y in 0..13 {
+        for x in 0..13 {
+            let (dx, dy) = ((x as f32 - 6.0) / 5.2, (y as f32 - 6.0) / if y <= 6 { 5.6 } else { 4.6 });
+            if dx * dx + dy * dy <= 1.0 {
+                c.glow(16 + x, 20 + y, if y > 8 && x % 3 == 0 { lamp[1] } else { pick(&lamp, roundness(dx, dy) + 0.7) });
+            }
+        }
+    }
+    for x in [19, 22, 25] {
+        c.glow(x, 31, lamp[1]);
+        c.glow(x, 32 + (x == 22) as i32, lamp[1]);
+    }
+    let mut it = sprite(c, (12, 53), 0.0, 6);
+    it.roots.retain(|r| r.1 >= 51);
+    it
 }
 
 /// A board cut into the shape of a fish.
@@ -1056,150 +1109,6 @@ fn paper_boat() -> Sprite {
         c.glow(66 + dx, 11 + dy, 0xFFF4C8);
     }
     sprite(c, (37, 42), 0.0, 0).hovering(50, 1.2).afloat()
-}
-
-/// Where smoke and sleepy letters rise from the sleeper, from its foot.
-pub const SLEEPER_CHIMNEY: (i32, i32) = (28, -84);
-pub const SLEEPER_NOSE: (i32, i32) = (-40, -44);
-
-fn sleeper() -> Sprite {
-    let mut c = Canvas::new(172, 110);
-    // A crooked chimney behind the back.
-    tube(&mut c, &PLUM, 60, |t| (114.0 + (t * PI).sin() * 3.0, 44.0 - t * 26.0, 4.2));
-    c.rect(109, 13, 12, 4, PLUM[3]);
-    c.rect(109, 16, 12, 1, PLUM[0]);
-    let body = |x: i32, y: i32, cx: f32, cy: f32, rx: f32, ry: f32| {
-        let (dx, dy) = ((x as f32 - cx) / rx, (y as f32 - cy) / ry);
-        (dx * dx + dy * dy <= 1.0).then_some((dx, dy))
-    };
-    // Fur lies in long strokes that follow the round of the body.
-    let fur = |dx: f32, dy: f32, x: i32, y: i32| {
-        let stroke = (dx * dx * 5.0 - dy * 9.0 + noise(x, y, 13, 60) * 2.2).rem_euclid(1.0);
-        roundness(dx, dy) - if stroke < 0.16 { 0.9 } else { 0.0 }
-    };
-    // The tail, curled up behind.
-    for y in 0..110 {
-        for x in 0..172 {
-            for (cx, cy, rx, ry, extra) in [(146.0, 62.0, 17.0, 24.0, 0.0), (152.0, 40.0, 12.0, 15.0, 1.2)] {
-                if let Some((dx, dy)) = body(x, y, cx, cy, rx, ry) {
-                    c.set(x, y, pick(&FUR, fur(dx, dy, x, y) + extra));
-                }
-            }
-        }
-    }
-    for y in 0..106 {
-        for x in 0..172 {
-            if let Some((dx, dy)) = body(x, y, 88.0, 70.0, 64.0, 42.0) {
-                c.set(x, y, pick(&FUR, fur(dx, dy, x, y)));
-            }
-        }
-    }
-    // A garden on the back.
-    for y in 0..60 {
-        for x in 50..140 {
-            if let Some((_, dy)) = body(x, y, 88.0, 70.0, 63.0, 42.0) {
-                let edge = -0.66 + (noise(x, 0, 9, 61) - 0.5) * 0.34;
-                if dy < edge {
-                    let level = 2.0 + (edge - dy) * 7.0 + (hash(x / 2, y / 2, 62) % 3) as f32 * 0.5;
-                    c.set(x, y, pick(&MINT, level));
-                }
-            }
-        }
-    }
-    for (x, y, color) in [(70, 34, 0xFFE9C9), (80, 31, 0xF8B09A), (92, 30, 0xFFF1DC), (101, 33, 0xF2A7C8), (62, 40, 0xF2A7C8)] {
-        for (dx, dy) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
-            c.set(x + dx, y + dy, color);
-        }
-        c.glow(x, y, 0xFFC24A);
-    }
-    // A hind paw and a front paw.
-    for (cx, cy, rx, ry) in [(134.0, 99.0, 17.0, 7.0), (62.0, 101.0, 16.0, 6.0)] {
-        for y in 80..110 {
-            for x in 30..160 {
-                if let Some((dx, dy)) = body(x, y, cx, cy, rx, ry) {
-                    c.set(x, y, pick(&FUR, roundness(dx, dy) + 0.9 - (dx > 0.3 && (dx * 9.0) as i32 % 3 == 0) as i32 as f32));
-                }
-            }
-        }
-    }
-    // The head rests on the paw.
-    let ear = |c: &mut Canvas, x0: f32, lean: f32| {
-        for y in 34..66 {
-            let t = (y - 34) as f32 / 32.0;
-            let half = 2.0 + t * 9.0;
-            let middle = x0 + lean * (1.0 - t);
-            for x in (middle - half) as i32..=(middle + half) as i32 {
-                let inner = ((x as f32 - middle) / half).abs() < 0.45 && t > 0.25;
-                c.set(x, y, if inner { CORAL[2] } else { FUR[1 + (x as f32 <= middle) as usize] });
-            }
-        }
-    };
-    ear(&mut c, 28.0, -5.0);
-    ear(&mut c, 60.0, 6.0);
-    for y in 0..110 {
-        for x in 0..110 {
-            if let Some((dx, dy)) = body(x, y, 44.0, 76.0, 30.0, 23.0) {
-                c.set(x, y, pick(&FUR, fur(dx, dy, x, y) + 0.4));
-            }
-        }
-    }
-    for y in 0..110 {
-        for x in 0..110 {
-            if let Some((dx, dy)) = body(x, y, 44.0, 87.0, 17.0, 11.0) {
-                c.set(x, y, pick(&FUR, roundness(dx, dy) * 0.6 + 2.3));
-            }
-        }
-    }
-    c.ellipse(44.0, 81.5, 5.0, 3.2, 0x3B2147);
-    c.rect(41, 80, 3, 1, 0xA3719B);
-    c.line((44, 85), (44, 88), 0x7A4D7C);
-    for (from, to) in [((38, 88), (40, 90)), ((40, 90), (43, 89)), ((45, 89), (48, 90)), ((48, 90), (50, 88))] {
-        c.line(from, to, 0x7A4D7C);
-    }
-    // Closed, happy eyes and rosy cheeks.
-    for x0 in [23, 56] {
-        for dx in 0..10 {
-            let y = 73 + ((dx as f32 - 4.5).powi(2) * -0.13 + 2.6) as i32;
-            c.set(x0 + dx, y, 0x3B2147);
-            c.set(x0 + dx, y + 1, 0x3B2147);
-        }
-    }
-    for x in [22.0, 66.0] {
-        c.ellipse(x, 82.0, 4.5, 2.6, 0xF08E86);
-    }
-    // A round door in the belly, a step and two round windows.
-    c.ellipse(104.0, 88.0, 12.5, 15.5, PLUM[1]);
-    c.ellipse(104.0, 88.0, 10.5, 13.5, 0xC75C72);
-    for x in [99, 104, 109] {
-        for y in 74..102 {
-            if c.get(x, y) & 0xFF_FFFF == 0xC75C72 {
-                c.set(x, y, 0x9E4262);
-            }
-        }
-    }
-    c.glow(111, 89, 0xFFE08E);
-    c.glow(111, 90, 0xFFE08E);
-    c.rect(92, 101, 25, 5, 0xF6CDA8);
-    c.rect(92, 101, 25, 1, 0xFFE6C8);
-    for (x, y, r) in [(83.0f32, 78.0f32, 6.5f32), (127.0, 74.0, 7.5)] {
-        c.ellipse(x, y, r + 1.8, r + 1.8, PLUM[1]);
-        for py in (y - r) as i32..=(y + r) as i32 {
-            for px in (x - r) as i32..=(x + r) as i32 {
-                let (dx, dy) = (px as f32 - x, py as f32 - y);
-                if dx * dx + dy * dy <= r * r {
-                    let bar = dx.abs() < 0.6 || dy.abs() < 0.6;
-                    c.glow(px, py, if bar { 0xB9683F } else if dy < -r * 0.3 { 0xFFF4C8 } else { 0xFFD27A });
-                }
-            }
-        }
-    }
-    // Everything below the ground line goes.
-    for y in 106..110 {
-        for x in 0..172 {
-            c.px[(y * 172 + x) as usize] = 0;
-        }
-    }
-    sprite(c, (86, 104), 0.0, 66).hovering(48, 0.9)
 }
 
 /// Glass reeds with beads of light, standing in the water.

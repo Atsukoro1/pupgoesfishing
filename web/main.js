@@ -7,15 +7,20 @@ import {
   $, EMOTES, RARITY, ask, copy, cursor, el, fill, icon, length, liftToasts, lower, number, offer, printed, raise, saved, setIcon, toast,
 } from "./dom.js";
 import * as net from "./net.js";
+import * as profile from "./profile.js";
 import * as creator from "./creator.js";
 import * as book from "./book.js";
 import * as options from "./options.js";
 import * as sound from "./sound.js";
 import * as isles from "./isles.js";
+import * as boats from "./boats.js";
 import * as build from "./build.js";
+import * as plank from "./plank.js";
+import * as rooms from "./rooms.js";
 import * as together from "./together.js";
 import * as toys from "./toys.js";
 import * as shore from "./start.js";
+import { TRADERS } from "./traders.js";
 import { plan } from "./voice.js";
 
 const world = $("#world");
@@ -24,12 +29,19 @@ const start = document.body.classList;
 
 const state = {
   /** `who` stays the same in every visit, `me` does not. */
-  me: 0, who: 0, coins: 0, raining: false, playing: false,
+  me: 0, who: 0, raining: false, playing: false,
   /** `alone`: the pup fishes by itself, because nobody answered its bites. */
   line: false, bite: false, reel: false, alone: false,
-  /** How rare the fish on the hook is at least, from 0 to 4. */
-  least: 0,
-  /** id: { who, name, voice, tag, label, bubble, saying } */
+  /** How rare the fish on the hook is, from 0 to 4, and whether it took the
+   *  line from another one. */
+  rarity: 0,
+  pulled: false,
+  /** { who, name } of the pup whose float that fish has, or null. */
+  whose: null,
+  /** Whether a fish has the float of the player's own pup. */
+  floatOut: false,
+  /** id: { who, name, voice, about, tag, label, bubble, saying, byname, fresh },
+   *  the last two are the title under the name and one that is just being written. */
   pups: new Map(),
   /** The `who` of pups that are not to be heard; `id` changes every visit. */
   muted: new Set(saved.get("muted", [])),
@@ -70,8 +82,12 @@ function fit() {
   world.style.height = `${size.h * size.scale}px`;
   context = world.getContext("2d", { alpha: false });
   for (const { canvas } of walkers) stretch(canvas);
-  for (const p of state.pups.values()) p.wide = null;
+  for (const p of state.pups.values()) p.wide = p.title = null;
   pup.resize(size.w, size.h);
+  // Counted in pixels of the page after its zoom, which no media query knows.
+  const wide = innerWidth / (Number(document.documentElement.style.getPropertyValue("--zoom")) || 1);
+  document.body.classList.toggle("narrow", wide <= 1420);
+  document.body.classList.toggle("slim", wide <= 1280);
   tags.style.setProperty("--tall", `${36 * size.scale}px`);
   shore.fit({ ...size, w: innerWidth / size.scale, h: innerHeight / size.scale });
 }
@@ -141,23 +157,48 @@ function drawFrame(now) {
 function placeTags() {
   const labels = new Int32Array(take(pup.labels()).buffer);
   const seen = new Set();
-  for (let n = 0; n < labels.length; n += 3) {
-    const p = state.pups.get(labels[n]);
+  for (let n = 0; n < labels.length; n += 4) {
+    const p = state.pups.get(labels[n]) ?? (labels[n] === rooms.TRADER && keeper);
     if (!p) continue;
     seen.add(labels[n]);
     moveTo(p.at, labels[n + 1] / 256, labels[n + 2] / 256);
     [p.x, p.y] = [p.at.left, p.at.top].map((v) => v * size.scale / size.dots);
+    if (labels[n + 3]) p.walked = performance.now();
   }
   let talking = false;
+  if (keeper.tag.hidden === seen.has(rooms.TRADER)) keeper.tag.hidden = !keeper.tag.hidden;
+  if (keeper.saying) {
+    spell(keeper);
+    talking = true;
+  }
   for (const [id, p] of state.pups) {
     if (p.tag.hidden === seen.has(id)) p.tag.hidden = !seen.has(id);
     if (p.saying) spell(p);
+    if (p.fresh) writeTitle(id, p);
     talking ||= !!p.saying;
   }
   spreadNames();
-  if (talking) stackBubbles();
+  const box = placeSpeech();
+  if (rooms.isInside()) placeAnswers();
+  if (talking) stackBubbles(box);
   if (state.bite || state.reel) placeCall();
   if (together.isOpen()) together.place();
+  boats.place();
+}
+
+/** The trader of the shop where the player is. It talks like a pup, but it is
+ *  none of those who are counted, named and muted. */
+const keeper = { bubble: el("span.bubble", { hidden: true }), saying: null, x: 0, y: 0, voice: TRADERS[0].voice };
+keeper.tag = el("div.tag.trader", { hidden: true }, keeper.bubble);
+keeper.at = { node: keeper.tag, left: NaN, top: NaN };
+tags.append(keeper.tag);
+
+/** What the player can answer the trader stands below the pup and its name. */
+function placeAnswers() {
+  const me = state.pups.get(state.me);
+  if (performance.now() - room.at > 150) measureRoom();
+  const seen = me && !me.tag.hidden && me.wide;
+  rooms.place(seen && { x: me.x, y: me.y, down: me.wide.height * (1 + me.row * 0.8) + 2, half: 12 * size.scale }, room);
 }
 
 /** Names of pups that stand close together go below each other. */
@@ -173,41 +214,144 @@ function spreadNames() {
     let row = 0;
     const covered = () => placed.some((o) => Math.abs(o.x - p.x) < (o.width + width) / 2 && Math.abs(o.y - p.y - row * line) < line * 0.95);
     while (row < 6 && covered()) row++;
-    placed.push({ x: p.x, y: p.y + row * line, width });
+    placed.push({ x: p.x, y: p.y + row * line, width, height });
     if (p.row !== row) p.label.style.setProperty("--row", row);
     p.row = row;
   }
+  // Names never move for a title. It is there only if it has room right below
+  // its own name, and while the pup stays where it is. What was earned just now
+  // is always there.
+  const now = performance.now();
+  seen.sort(([, p], [, q]) => !!q.fresh - !!p.fresh);
+  for (const [, p] of seen) {
+    const wanted = p.byname.textContent !== "" && (p.fresh || now - (p.walked ?? 0) > TITLE_WAITS_MS);
+    let fits = false;
+    if (wanted) {
+      // Measured only after its words changed.
+      p.title ??= p.byname.getBoundingClientRect();
+      const { width, height } = p.title;
+      const down = p.row * p.wide.height * 0.8 + p.wide.height * 0.9;
+      const at = { x: p.x, y: p.y + down, width, height };
+      const covers = (o) => Math.abs(o.x - at.x) < (o.width + width) / 2 + 2 && o.y < at.y + height * 0.8 && at.y < o.y + o.height * 0.8;
+      fits = Boolean(p.fresh) || !placed.some(covers);
+      if (fits) placed.push(at);
+      if (p.down !== down) p.byname.style.setProperty("--down", `${down}px`);
+      p.down = down;
+    }
+    if (p.byname.classList.contains("out") === fits) p.byname.classList.toggle("out", !fits);
+  }
 }
 
-/** Where the menu is a column, or null. */
-let menuBox = null;
+const TITLE_WAITS_MS = 1000;
+/** How long a new title is shown, and how long each of its letters takes. */
+const FRESH_MS = 12_000;
+const LETTER_MS = 60;
 
-/** Where pups sit close together, older bubbles make room for new ones. */
-function stackBubbles() {
-  const placed = [];
-  const talking = [...state.pups.values()].filter((p) => p.saying && !p.tag.hidden);
+/** Puts the title under the name that the pup wears. */
+function dressTitle(id) {
+  const p = state.pups.get(id);
+  if (!p || p.fresh) return;
+  const text = isMuted(id) ? "" : profile.framed(profile.titleOf(p.about));
+  if (p.byname.textContent === text) return;
+  p.byname.textContent = text;
+  p.title = null;
+}
+
+/** Writes a new title letter by letter. The time during which nobody could see
+ *  it, as in the middle of a reel, does not count. */
+function writeTitle(id, p) {
+  const now = performance.now();
+  if (!p.tag.hidden && !(id === state.me && document.body.classList.contains("hooked"))) p.fresh.age += Math.min(100, now - p.fresh.at);
+  p.fresh.at = now;
+  if (p.fresh.age > FRESH_MS) {
+    p.fresh = null;
+    return dressTitle(id);
+  }
+  const shown = Math.min(p.fresh.text.length, Math.floor(p.fresh.age / LETTER_MS));
+  if (shown === p.fresh.shown) return;
+  p.fresh.shown = shown;
+  p.byname.replaceChildren(p.fresh.text.slice(0, shown), el("span.unsaid", {}, p.fresh.text.slice(shown)));
+}
+
+/** The bubble to write in, over the head of the player's own pup. */
+const speech = { node: $("#speech"), left: NaN, top: NaN, width: 0, height: 0 };
+// Its size is known without asking for it in every picture.
+new ResizeObserver(() => Object.assign(speech, { width: speech.node.offsetWidth, height: speech.node.offsetHeight })).observe(speech.node);
+/** How much of the page the keyboard of a phone covers. */
+let keyboard = 0;
+
+/** What the bubble may not cover: where the lowest things on the page begin, and
+ *  a board at the right. Asked for now and then, as it costs a layout. */
+const room = { at: -1000, zoom: 1, low: 0, right: 0 };
+function measureRoom() {
+  room.at = performance.now();
+  room.zoom = Number(document.documentElement.style.getPropertyValue("--zoom")) || 1;
+  // Beside a board the questions hang at the upper edge, in nobody's way.
+  const above = ["side", "sheet"].includes(document.body.dataset.toy);
+  const tops = [plank.isOpen() && $("#plank"), !above && $("#asks")].filter((node) => node && node.childElementCount).map((node) => node.getBoundingClientRect().top);
+  room.low = Math.min(innerHeight - keyboard, ...tops);
+  room.right = document.body.dataset.toy === "beside" ? $("#toy").getBoundingClientRect().left : innerWidth;
+}
+
+/** Keeps that bubble over the pup, and on the screen. Returns its place, or null
+ *  while nobody writes. */
+function placeSpeech() {
+  if (!speech.width) return null;
+  const me = state.pups.get(state.me);
+  if (performance.now() - room.at > 150) measureRoom();
+  const { zoom, low, right } = room;
+  const [width, height] = [speech.width * zoom, speech.height * zoom];
+  const seen = me && !me.tag.hidden;
+  // What tells of a bite is over the head too.
+  const head = seen ? me.y - (state.bite ? 58 : 38) * size.scale : innerHeight * 0.6;
+  const bottom = Math.max(height + 8, Math.min(low - 16 * zoom, head));
+  // Where even the edge of the screen leaves no room, the menu comes first.
+  const tight = !start.contains("talking") && bottom > low - 8;
+  if (tight !== speech.tight) speech.node.style.visibility = tight ? "hidden" : "";
+  const mid = seen ? me.x : innerWidth / 2;
+  const x = Math.max(width / 2 + 8, Math.min(right - width / 2 - 8, mid));
+  const [left, top] = [Math.round((x - width / 2) / zoom), Math.round((bottom - height) / zoom)];
+  if (left !== speech.left || top !== speech.top) speech.node.style.transform = `translate(${left}px, ${top}px)`;
+  const tail = Math.round(Math.max(18, Math.min(speech.width - 18, speech.width / 2 + (mid - x) / zoom)));
+  if (tail !== speech.tail) speech.node.style.setProperty("--tail", `${tail}px`);
+  // What was said stands above it on a phone.
+  if (top !== speech.top) document.body.style.setProperty("--speech", `${top}px`);
+  Object.assign(speech, { left, top, tail, tight });
+  // Bubbles are counted from the feet of their pups.
+  return { x, bottom: bottom + 36 * size.scale, width, height };
+}
+
+/** Where pups sit close together, older bubbles make room for new ones, and all
+ *  of them for the one that is being written. */
+function stackBubbles(box) {
+  const placed = box ? [box] : [];
+  const talking = [keeper, ...state.pups.values()].filter((p) => p.saying && !p.tag.hidden);
   for (const p of talking.sort((a, b) => b.saying.since - a.saying.since)) {
     const { width, height } = p.saying.box;
     const inTheWay = (bottom) => placed.find((o) => Math.abs(o.x - p.x) < (o.width + width) / 2 + 4
       && bottom > o.bottom - o.height - 8 && bottom - height - 8 < o.bottom);
     // The highest place where the whole bubble is still on the screen.
     const highest = height + 36 * size.scale + 6;
-    let bottom = Math.max(p.y, highest);
+    // And the lowest, for a pup right below the edge.
+    let bottom = Math.max(Math.min(p.y, innerHeight + 36 * size.scale - 14), highest);
     for (let o = inTheWay(bottom); o; o = inTheWay(bottom)) bottom = o.bottom - o.height - 8;
+    // An older one without any room left can still be read in the log.
+    const full = bottom < highest;
+    if (p.saying.full !== full) p.bubble.style.visibility = full ? "hidden" : "";
+    p.saying.full = full;
+    if (full) continue;
     placed.push({ x: p.x, bottom, width, height });
     if (p.saying.up !== p.y - bottom) p.bubble.style.setProperty("--up", `${p.y - bottom}px`);
     p.saying.up = p.y - bottom;
     const half = width / 2 + 6;
-    // On a phone the round buttons hang down the right side.
-    const edge = menuBox && bottom - height < menuBox.bottom ? menuBox.left : innerWidth;
-    const over = Math.round(Math.max(0, half - p.x) - Math.max(0, p.x + half - edge));
+    const over = Math.round(Math.max(0, half - p.x) - Math.max(0, p.x + half - innerWidth));
     if (p.saying.over !== over) p.bubble.style.setProperty("--over", `${over}px`);
     p.saying.over = over;
   }
 }
 
 /** The mouse pointer shows what a click would do. */
-const CURSORS = ["default", cursor("paw"), cursor("float"), cursor("sit"), cursor("ball"), cursor("heart")];
+const CURSORS = ["default", cursor("paw"), cursor("float"), cursor("sit"), cursor("ball"), cursor("heart"), cursor("heart")];
 let mouse = null;
 let aimed = -1;
 
@@ -217,42 +361,10 @@ function aim() {
     aimed = -1;
     return;
   }
-  const what = state.bite || state.reel ? 2 : pup.pointing(...mouse);
+  let what = state.bite || state.reel ? 2 : pup.pointing(...mouse);
+  if (what < 5 && !state.bite && !state.reel && isOwn(mouse[0] * size.scale, mouse[1] * size.scale)) what = 5;
   if (what !== aimed) world.style.cursor = CURSORS[what];
   aimed = what;
-}
-
-const SKIES = {
-  night: ["#2B2358", "#3D3277", "#544394"], dawn: ["#8F86D6", "#E3A6C4", "#FFD9B0"],
-  day: ["#7FB2EC", "#A6CFF2", "#D3EAF6"], dusk: ["#5D4F9F", "#D0709A", "#FFB272"],
-};
-
-/** The little window on the clock: the sun or the moon on its way. */
-function paintSky(canvas, minute, part) {
-  const c = canvas.getContext("2d");
-  const box = (color, x, y, w = 1, h = 1) => { c.fillStyle = color; c.fillRect(x, y, w, h); };
-  SKIES[part].forEach((color, n) => box(color, 0, n * 5, 36, 6));
-  const night = part === "night";
-  if (night) for (const [x, y] of [[4, 3], [11, 7], [17, 2], [24, 5], [31, 3], [28, 9]]) box("#FFF0C8", x, y);
-  // Both rise on the left and set on the right.
-  const way = night ? ((minute + 240) % 1440) / 540 : (minute - 300) / 900;
-  const x = Math.round(3 + way * 28);
-  const y = Math.round(9 - Math.sin(Math.PI * Math.min(1, Math.max(0, way))) * 6);
-  const color = night ? "#FFF6E2" : "#FFD062";
-  box(color, x, y - 1, 3, 7);
-  box(color, x - 2, y + 1, 7, 3);
-  box(color, x - 1, y, 5, 5);
-  if (night) box(SKIES.night[1], x + 2, y, 3, 3);
-  if (state.raining) {
-    box("#C9C3E2", 6, 3, 22, 4);
-    box("#E6E1F4", 9, 1, 12, 4);
-    for (let n = 0; n < 7; n++) box("#A9DDEA", 7 + n * 3, 8 + (n % 2) * 2, 1, 2);
-  }
-  box(night ? "#1E4A5C" : "#3C9A92", 0, 14, 36, 2);
-  for (let n = 0; n < 6; n++) box("#74CDBB", 1 + n * 6, 14, 3, 1);
-  // The frame, with its corners left out.
-  for (const [a, b, w, h] of [[0, 0, 36, 1], [0, 15, 36, 1], [0, 0, 1, 16], [35, 0, 1, 16]]) box("#3A2342", a, b, w, h);
-  for (const [a, b] of [[0, 0], [35, 0], [0, 15], [35, 15]]) c.clearRect(a, b, 1, 1);
 }
 
 let clockShown = "";
@@ -268,11 +380,14 @@ function showClock() {
   const now = `${time} ${part} ${state.raining}`;
   if (now === clockShown) return;
   clockShown = now;
-  paintSky($("#clock canvas"), minute, part);
-  $("#clock span").textContent = time;
+  // What lies over the lake is in the same light.
+  document.body.dataset.part = part;
+  $("#clock").textContent = time;
   $("#clock").title = `Time in Prague, for everybody here: ${part}${state.raining ? ", raining" : ""}`;
   sound.setMood({ night: part === "night", dusk: part === "dusk", raining: state.raining });
 }
+
+let hours = 0;
 
 /** What the pup hears depends on where it stands. */
 setInterval(() => {
@@ -280,7 +395,12 @@ setInterval(() => {
     pup.idle(performance.now());
     net.pump();
   }
-  sound.setMood({ warm: pup.surroundings(0), fire: pup.surroundings(1), whale: pup.surroundings(2) });
+  sound.setMood({ warm: pup.surroundings(0), whale: pup.surroundings(2), harbour: pup.surroundings(3), side: pup.surroundings(4) });
+  // Under the star whale other fish are awake.
+  if (pup.hours() !== hours) {
+    hours = pup.hours();
+    showGoal();
+  }
   sound.setBoombox(toys.boombox((id) => !net.online() || isMuted(id)));
 }, 500);
 
@@ -357,11 +477,20 @@ function toEnd() {
 /** A line of the log. `kind` is "news", or "place" for where the pup went. */
 function addChat(name, message, kind = "") {
   // Whoever reads what was said before is not pulled away from it.
-  const follow = atEnd();
-  chatlog.append(el(`li.${kind || "said"}`, {}, name && el("b", {}, name), ` ${message}`));
+  const follow = !start.contains("talking") || atEnd();
+  const line = el(`li.${kind || "said"}`, {}, name && el("b", {}, name), ` ${message}`);
+  chatlog.append(line);
+  fade(line);
   while (chatlog.children.length > 200) chatlog.firstChild.remove();
   if (follow) toEnd();
   else $("#newer").hidden = false;
+}
+
+/** A line goes away once somebody had the time to read it. All of them are back
+ *  while one writes. */
+const READ_MS = 14_000;
+function fade(line) {
+  setTimeout(() => (nobodyThere() ? fade(line) : line.classList.add("old")), READ_MS);
 }
 
 $("#newer").onclick = toEnd;
@@ -392,6 +521,7 @@ function tellOffline(text) {
 new MutationObserver((list) => {
   const opened = list.map((it) => it.target).find((it) => it.matches("dialog:modal"));
   if (!list.some((it) => it.target.matches("dialog[open]"))) return;
+  if (opened && !opened.matches(".question")) build.closeShop();
   // The window itself gets the keyboard, or Space would press its first button.
   if (opened && !opened.matches(".question") && !document.activeElement?.matches("input, textarea")) opened.focus({ preventScroll: true });
   liftToasts();
@@ -401,8 +531,8 @@ new MutationObserver((list) => {
 
 /** Shows a message over the pup, which babbles it letter by letter. */
 function speak(id, message) {
-  const p = state.pups.get(id);
-  if (!p) return;
+  const p = id === rooms.TRADER ? keeper : state.pups.get(id);
+  if (!p) return 0;
   hush(p);
   const spoken = plan(message, p.voice);
   const stop = !p.tag.hidden && sound.say(spoken, p.voice, {
@@ -414,8 +544,6 @@ function speak(id, message) {
   const [said, rest] = [el("span"), el("span.unsaid", {}, message)];
   p.bubble.replaceChildren(said, rest);
   p.bubble.hidden = false;
-  const menu = $(".hang.right").getBoundingClientRect();
-  menuBox = menu.height > menu.width ? menu : null;
   p.saying = {
     box: p.bubble.getBoundingClientRect(),
     letters: [...message], times: spoken.times, shown: 0, said, rest, stop,
@@ -424,6 +552,7 @@ function speak(id, message) {
   pup.talk(id, spoken.long * 1000);
   // Somebody out of sight is only heard writing.
   if (!stop && id !== state.me) sound.play("chat");
+  return spoken.long * 1000;
 }
 
 function spell(p) {
@@ -457,9 +586,7 @@ function showCatch(species, { shiny, title, lights }, ...lines) {
   const zoom = Number(document.documentElement.style.getPropertyValue("--zoom")) || 1;
   const mid = innerWidth / 2;
   const room = Math.max(0, mid - 360 * zoom);
-  // The small one leaves the buttons of the menu free.
-  const free = full ? room : Math.max(0, $(".hang.right").getBoundingClientRect().left - 100 * zoom - mid);
-  const aside = Math.max(-room, Math.min(room, free, (state.pups.get(state.me)?.x ?? mid) - mid)) / zoom;
+  const aside = Math.max(-room, Math.min(room, (state.pups.get(state.me)?.x ?? mid) - mid)) / zoom;
   for (const old of document.querySelectorAll(".catch")) lower(old);
   const seconds = [5, 5, 6, 7.5, 9][rarity];
   const stars = Array.from({ length: [0, 0, 10, 18, 28][rarity] || (shiny ? 18 : 0) }, (_, n) => {
@@ -471,12 +598,16 @@ function showCatch(species, { shiny, title, lights }, ...lines) {
     el("div.words", {}, el("h2", {}, title), lines.filter(Boolean).map((line) => el("p", {}, line)), lights)), seconds);
   // A window that opens in front of it does not make it a secret again.
   setTimeout(() => card.classList.add("shown"), 2600);
+  return card;
 }
 
 /** The fish beside this one in the book, each a lantern that burns once it was
  *  caught. The new one is lit while you look. */
 const lanterns = (species) => el("div.lanterns", { "aria-hidden": "true" }, book.around(species, 3).map(({ id, have }) =>
   el(`i${have ? `.l${catalog.fish[id].rarity}` : ""}${id === species ? ".new" : ""}`)));
+
+/** A fish that the star whale has woken shows when it is awake, as in the book. */
+const woken = (e) => e.hour !== undefined && icon(["dawn", "day", "dusk", "night"][e.hour]);
 
 /** Whether anybody is there to see it. */
 const AWAY_MS = 3 * 60_000;
@@ -487,24 +618,62 @@ function caughtCard(e) {
   const name = `${e.shiny ? "Shiny " : ""}${fish.name}`;
   // The usual fish, and any fish while a window is open, make no fuss.
   if (fish.rarity < 3 && (document.querySelector("dialog:modal") || !(e.first || e.record || e.shiny || fish.rarity >= 2))) {
-    raise(el(`div.toast.small.r${fish.rarity}`, {}, el("span.disc", {}, fishPicture(e.species)), el("span.gem", {}, name), e.first && el("em", {}, "New!"),
+    return raise(el(`div.toast.small.r${fish.rarity}`, {}, el("span.disc", {}, fishPicture(e.species)), el("span.gem", {}, name), woken(e), e.first && el("em", {}, "New!"),
       el("span.row", {}, icon("coin"), `+${e.coins}`)), 3);
-    return;
   }
   const { line } = book.chapterOf(e.species);
-  showCatch(e.species, { shiny: e.shiny, title: name, lights: e.first && lanterns(e.species) },
-    [el("span.gem", {}, RARITY[fish.rarity]), e.record ? `${length(e.size)}, your biggest!` : length(e.size), el("span.row", {}, icon("coin"), `+${e.coins}`)],
+  return showCatch(e.species, { shiny: e.shiny, title: name, lights: e.first && lanterns(e.species) },
+    [el("span.row", {}, el("span.gem", {}, RARITY[fish.rarity]), woken(e)), e.record ? `${length(e.size)}, your biggest!` : length(e.size), el("span.row", {}, icon("coin"), `+${e.coins}`)],
     // Every quarter of a chapter has a verse of its own.
-    e.first && line && [el("span.soft", {}, `"${line}"`)]);
+    e.first && line && [el("span.soft", {}, `"${line}"`)],
+    e.whose && [el("span.soft", {}, e.whose.who === state.who ? "And your float is back!" : `And ${floatOf(e.whose)} is back!`)]);
+}
+
+/** Fish that others landed with the float of this pup, until somebody is there
+ *  to hear of them. */
+const homes = [];
+
+function onHome(e) {
+  book.record(e.entry, e.first);
+  homes.push(e);
+  if (homes.length === 1) tellHome();
+}
+
+function tellHome() {
+  const busy = !state.playing || state.bite || state.reel || nobodyThere() || told || document.querySelector(".catch, dialog:modal");
+  if (busy) return void setTimeout(tellHome, 1000);
+  const e = homes[0];
+  const fish = catalog.fish[e.species];
+  const by = state.muted.has(e.who) ? "Somebody" : e.by;
+  // It may be gone again by now.
+  const news = `${by} brought in your ${fish.name}${state.floatOut ? "" : ", and your float is back"}!`;
+  addChat("", news, "news");
+  sound.play(["catch", "catch", "rare", "epic", "legendary"][fish.rarity]);
+  showCatch(e.species, { shiny: e.shiny, title: `${e.shiny ? "Shiny " : ""}${fish.name}`, lights: e.first && lanterns(e.species) },
+    [el("span.gem", {}, RARITY[fish.rarity]), length(e.size)],
+    [`${by} brought it in${state.floatOut ? "" : ", and your float is back"}!`]);
+  homes.shift();
+  if (homes.length) setTimeout(tellHome, 1000);
 }
 
 function onCaught(e) {
   const fish = catalog.fish[e.species];
   if (!fish) return;
   const mine = e.id === state.me;
+  const smeller = state.pups.get(e.id);
+  if (smeller) {
+    smeller.about.smells = e.smells;
+    // The name does not tell before the moon does.
+    smeller.secret = mine && fish.rarity >= 3;
+    if (smeller.secret) setTimeout(() => { smeller.secret = false; showAbout(e.id); }, REVEAL_MS);
+    else showAbout(e.id);
+  }
   if (mine) {
     Object.assign(state, { bite: false, reel: false, alone: e.alone ?? state.alone });
     const novice = !book.caught();
+    e.whose = state.whose;
+    state.whose = null;
+    state.last = e.species;
     book.record(e.entry, e.first);
     // Not in front of the fish.
     setTimeout(remindOfCode, 9500);
@@ -519,7 +688,7 @@ function onCaught(e) {
       if (fish.rarity > catalog.fish[away.best.species].rarity) away.best = e;
       showTitle();
     }
-    if (!document.hidden) caughtCard(e);
+    lastCard = document.hidden ? null : { node: caughtCard(e), at: performance.now() };
   } else if (isMuted(e.id)) {
     return;
   }
@@ -527,6 +696,54 @@ function onCaught(e) {
   if (!mine && (e.shiny || fish.rarity >= 3)) {
     addChat(state.pups.get(e.id)?.name ?? "Somebody", `caught ${e.shiny ? "a shiny one: " : ""}"${fish.name}" (${RARITY[fish.rarity]}, ${length(e.size)})`, "news");
   }
+}
+
+/** So long the moon keeps an epic or legendary fish to itself. */
+const REVEAL_MS = 1400;
+
+/** What a pup shows of itself has changed. */
+function showAbout(id) {
+  const p = state.pups.get(id);
+  if (!p || p.secret) return;
+  dressTitle(id);
+  if (id === state.me) profile.update(p.about);
+  together.refresh(id);
+}
+
+/** The card of the last catch. */
+let lastCard = null;
+
+/** Something happened, and now it stands under a name. */
+function onEarned(e) {
+  const p = state.pups.get(e.id);
+  const mine = e.id === state.me;
+  if (mine) {
+    const first = profile.earn(e);
+    const words = [`${first ? "Your first title" : "New title"}: "${e.text}"${first ? "." : ""}`,
+      e.row === profile.SMELLS && "It changes with every fish.", first && 'You find your titles in "My pup", under "Me".'];
+    setTimeout(() => addChat("", words.filter(Boolean).join(" "), "news"), p?.secret ? REVEAL_MS : 0);
+    // It came with the fish, so the card of the fish tells it.
+    if (lastCard?.node.isConnected && performance.now() - lastCard.at < 300) {
+      const words = $(".words", lastCard.node);
+      const line = el(words ? "p.earned" : "span.earned", {}, `"${e.text}"`);
+      if (words) words.insertBefore(line, $(".lanterns", words));
+      else lastCard.node.append(line);
+      return;
+    }
+  }
+  if (!p || isMuted(e.id)) return;
+  const text = profile.framed(e.text);
+  p.byname.replaceChildren(el("span.unsaid", {}, text));
+  p.title = null;
+  p.fresh = { text, age: 0, shown: 0, at: performance.now() };
+  if (mine && !document.hidden) sound.play("titled");
+}
+
+function onProfile(e) {
+  const p = state.pups.get(e.id);
+  if (!p) return;
+  p.about = e;
+  showAbout(e.id);
 }
 
 /** Few people look for the recovery code before they need it. */
@@ -557,14 +774,16 @@ function backAgain() {
     if (catalog.fish[before.best.species].rarity > catalog.fish[away.best.species].rarity) away.best = before.best;
   }
   if (away.fish === 1) return caughtCard(away.best);
-  const shown = away.fresh.slice(-6);
+  // The rarest are what one wants to see, and the newest of those.
+  const shown = away.fresh.toReversed().sort((a, b) => catalog.fish[b].rarity - catalog.fish[a].rarity).slice(0, 6);
+  const better = !away.fresh.length || catalog.fish[away.best.species].rarity > catalog.fish[shown[0]].rarity;
   const card = raise(el("div.meanwhile", {},
     el("h2.sign", {}, "While you were away"),
     el("div.paper", {},
       el("p.row.centre", {}, `${number(away.fish)} fish`, el("span.row", {}, icon("coin"), `+${number(away.coins)}`)),
       shown.length > 0 && el("div.row.centre", {}, shown.map((id) => el("figure", {}, fishPicture(id), el("figcaption", {}, catalog.fish[id].name)))),
-      el("p.quiet", {}, away.fresh.length > shown.length ? `${away.fresh.length} of them are new in your book.`
-        : away.fresh.length ? "New in your book!" : `The best was "${catalog.fish[away.best.species].name}".`))), 0);
+      away.fresh.length > 0 && el("p.quiet", {}, away.fresh.length > shown.length ? `${away.fresh.length} of them are new in your book.` : "New in your book!"),
+      better && el("p.quiet", {}, `The best was "${catalog.fish[away.best.species].name}".`))), 0);
   const since = performance.now();
   const end = () => {
     told = null;
@@ -589,7 +808,8 @@ function onPlayer(e) {
   if (!p) {
     const name = el("span.name");
     const said = el("span.bubble", { hidden: true });
-    p = { tag: el("div.tag", { hidden: true }, said, name), label: name, bubble: said, saying: null, x: 0, y: 0 };
+    const byname = el("span.byname.out");
+    p = { tag: el("div.tag", { hidden: true }, said, name, byname), label: name, byname, bubble: said, saying: null, fresh: null, x: 0, y: 0 };
     p.at = { node: p.tag, left: NaN, top: NaN };
     tags.append(p.tag);
     state.pups.set(e.id, p);
@@ -599,13 +819,16 @@ function onPlayer(e) {
   p.voice = e.voice;
   p.label.textContent = e.name;
   p.wide = null;
+  p.about = e;
+  dressTitle(e.id);
   p.tag.classList.toggle("me", e.me);
   if (e.me) {
     state.who = e.who;
+    profile.update(e, true);
     saved.set("name", e.name);
     options.setVoice(e.voice);
     options.setMe(e.id);
-    $("#myface").replaceWith(Object.assign(face(e.id), { id: "myface" }));
+    plank.setFace(e.id);
     creator.remember();
   }
   showPeople();
@@ -617,7 +840,9 @@ function forgetPups() {
     p.tag.remove();
   }
   state.pups.clear();
+  hush(keeper);
   together.clear();
+  boats.clear();
 }
 
 function onWelcome(e) {
@@ -637,9 +862,11 @@ function onWelcome(e) {
   isles.start(e.owned);
   build.start(e.owned);
   book.setLog(e.log);
+  profile.start(e.bynames);
   setCoins(e.coins);
   // Before the first message, or the log has no size to scroll.
   start.remove("starting");
+  plank.close();
   if (e.code) {
     // A new pup: wear what was made on the start screen.
     saved.set("code", e.code);
@@ -653,13 +880,8 @@ function onWelcome(e) {
   showActions();
 }
 
-$("#coins").addEventListener("animationend", (e) => e.currentTarget.classList.remove("gain"));
-
 function setCoins(n) {
-  const had = state.coins;
-  state.coins = n;
   $("#coins span").textContent = number(n);
-  $("#coins").classList.toggle("gain", n > had);
   creator.setCoins(n);
   toys.setCoins(n);
   isles.setCoins(n);
@@ -671,7 +893,9 @@ function setCoins(n) {
 function onPlace(e) {
   build.leave();
   forgetPups();
-  sound.setMood({ isle: e.owner !== 0 });
+  sound.setMood({ isle: e.owner !== 0 && e.room < 0, inside: e.room >= 0 });
+  rooms.arrive(e.room);
+  if (e.room >= 0) Object.assign(keeper, { shop: e.room, voice: TRADERS[e.room].voice });
   toys.clear();
   Object.assign(state, { line: false, bite: false, reel: false, alone: false });
   const title = isles.arrive(e);
@@ -681,7 +905,8 @@ function onPlace(e) {
     closeWindows();
     toEnd();
   }
-  world.setAttribute("aria-label", `${title ?? "The lake"}. Click water to cast, click land to walk.`);
+  world.setAttribute("aria-label", e.room >= 0 ? `You are ${rooms.placeName(e.room)}. Click the trader to talk, click the door to leave.`
+    : `${title ?? "The lake"}. Click water to cast, click land to walk.`);
   build.allow(e);
   showActions();
 }
@@ -689,10 +914,13 @@ function onPlace(e) {
 const { itemSlot, landSlot } = catalog.isle;
 
 function onOwned({ slot, row }) {
+  // That the first trip was made is nothing to wear.
+  if (slot === catalog.boatSlot) return;
   if (slot === toys.SLOT) toys.addOwned(row);
   else if (slot === itemSlot) build.addOwned(row);
   else if (slot === landSlot) isles.addLand(row);
   else creator.addOwned(slot, row);
+  rooms.onBought(slot === toys.SLOT ? 2 : slot === itemSlot ? 3 : slot === 4 ? 1 : 0);
 }
 
 /** What was said last, so that many wrong clicks make only one message. */
@@ -714,10 +942,65 @@ function heardAt(id, name, other) {
   sound.play(name, { pan: Math.max(-0.7, Math.min(0.7, (p.x / innerWidth - 0.5) * 1.4)), level: mine ? 1 : 0.45 });
 }
 
+/** The shops of the harbour, by their number in the world. */
+const SHOPS = [
+  (slot) => creator.open({ ...mine(), slots: [0, 1, 2, 3], slot, title: "The tailor" }),
+  () => creator.open({ ...mine(), slots: [4], title: "The rod maker" }),
+  () => toys.open("The toy shop"),
+  () => build.openShop(),
+];
+
+/** Shows what the trader has, beginning with what the pup looks at. */
+function openWares(n, part) {
+  together.hide();
+  plank.close();
+  if (!document.querySelector("dialog:modal")) SHOPS[n](part);
+}
+
+/** What traders can talk about. */
+function moment() {
+  const part = document.body.dataset.part;
+  const [hat, glasses, scarf, clothes, rod] = creator.outfit();
+  const best = book.mine()[0];
+  return {
+    [part]: true, rain: state.raining, hat, glasses, scarf, clothes, bare: !clothes, rod, early: !book.caught(),
+    last: catalog.fish[state.last]?.name, rare: catalog.fish[best]?.rarity >= 2 && catalog.fish[best].name, many: state.pups.size >= 4,
+  };
+}
+
+rooms.connect({
+  me: () => state.me,
+  name: (id) => state.pups.get(id)?.name,
+  isMuted,
+  moment,
+  speak(text) {
+    addChat(TRADERS[keeper.shop].name, text, "trader");
+    return speak(rooms.TRADER, text);
+  },
+  isSpeaking: () => keeper.saying?.shown < keeper.saying?.letters.length,
+  open: openWares,
+  isBusy: () => build.isShop() || together.isOpen() || plank.isOpen() || start.contains("talking") || Boolean(document.querySelector("dialog:modal")),
+  focus: () => world.focus(),
+});
+
+/** How far away one hears the bells, and how loud they are from there on. */
+const BELLS = { shopbell: [260, 0], bell: [1500, 0.2] };
+
+/** A bell rings somewhere, louder the nearer it is. */
+function onHeard({ name, x, y }) {
+  const [far, least] = BELLS[name];
+  const level = Math.max(least, 1 - pup.far_from(x, y) / far);
+  if (level > 0.02) sound.play(name, { pan: Math.max(-0.7, Math.min(0.7, pup.side_of(x) / 320)), level });
+}
+
 const handlers = {
   welcome: onWelcome,
   player: onPlayer,
   caught: onCaught,
+  home: onHome,
+  float(e) { state.floatOut = e.out; },
+  earned: onEarned,
+  profile: onProfile,
   refused(e) {
     net.stop();
     build.lost();
@@ -740,26 +1023,33 @@ const handlers = {
   },
   notice: onNotice,
   sound: (e) => sound.play(e.name),
+  /** It answers when somebody lands a fish in its pool. */
+  whale: (e) => sound.answer(e),
   line(e) {
     Object.assign(state, { line: e.out, bite: false, reel: false, alone: false });
     showActions();
   },
-  bite({ least }) {
-    Object.assign(state, { bite: true, least });
+  bite({ rarity, whose, name }) {
+    Object.assign(state, { bite: true, rarity, pulled: false, whose: whose === undefined ? null : { who: whose, name } });
     if (!state.alone) navigator.vibrate?.([30, 60, 30]);
     showActions();
     if (!state.alone && document.querySelector("dialog:modal")) {
-      called = offer(BITES[least], "Reel it in", reelNow);
+      called = offer(biteCall(), "Reel it in", reelNow);
     }
   },
   biteover(e) {
-    Object.assign(state, { bite: false, reel: false, alone: e.alone });
+    Object.assign(state, { bite: false, reel: false, alone: e.alone, whose: null });
     showActions();
   },
   reel() {
     // The next fish needs the room.
     for (const card of document.querySelectorAll(".catch")) lower(card);
     Object.assign(state, { bite: false, reel: true, alone: false });
+    showActions();
+  },
+  pulls({ rarity }) {
+    Object.assign(state, { rarity, pulled: true });
+    navigator.vibrate?.(60);
     showActions();
   },
   coins: (e) => setCoins(e.n),
@@ -771,6 +1061,9 @@ const handlers = {
     showTitle();
   },
   door: () => isles.open(),
+  trader: rooms.onTrader,
+  ware: rooms.onWare,
+  heard: onHeard,
   maybuild: build.allow,
   stock: build.onStock,
   building: (e) => build.onBuilding(e),
@@ -816,6 +1109,16 @@ const handlers = {
   deed(e) {
     heardAt(e.a, ["highfive", "kiss", "hug", "boop", "pat", "dance", "clip", "cage"][e.deed], e.b);
   },
+  boatkeeper: boats.onKeeper,
+  afloat(e) {
+    boats.onAfloat(e);
+    together.hide();
+  },
+  sleeper(e) {
+    const far = pup.far_from(e.x, e.y);
+    const level = Math.min(1, 1.3 - far / 330);
+    if (level > 0.05) sound.play(`sleeper_${e.what}`, { pan: Math.max(-0.7, Math.min(0.7, pup.side_of(e.x) / 260)), level });
+  },
   toygone: (e) => toys.onGone(e.owner),
   toyopen: (e) => toys.show(e.owner),
   weather(e) {
@@ -847,8 +1150,12 @@ net.listen(
 
 // --- buttons ---------------------------------------------------------------
 
-/** What the sign over the bar says, by how rare the fish is at least. */
+/** What the sign over the bar says, by how rare the fish is. */
 const BITES = ["Something bites!", "Something bites!", "Something rare bites!", "Something epic bites!", "A legendary fish bites!"];
+
+/** Whose float it is, in the words for a sign. */
+const floatOf = ({ who, name }) => (who === state.who ? "your float" : state.muted.has(who) ? "a lost float" : `${name}'s float`);
+const biteCall = () => (state.whose ? `It has ${floatOf(state.whose)}!` : BITES[state.rarity]);
 
 /** What can be caught here and now that is not in the book yet. */
 function showGoal() {
@@ -864,7 +1171,7 @@ function showGoal() {
   const tip = `${title}: ${missing.length} new fish bite${missing.length === 1 ? "s" : ""} here now`;
   Object.assign(goal.dataset, { shown: key, tip });
   goal.setAttribute("aria-label", tip);
-  goal.onclick = () => book.openAt(chapter, best);
+  goal.onclick = () => { plank.close(); book.openAt(chapter, best); };
   const shadow = fishPicture(best);
   shadow.classList.add("shadow");
   goal.replaceChildren(shadow, el("b", {}, missing.length));
@@ -875,36 +1182,29 @@ setInterval(showGoal, 20_000);
 /** The message in front of an open window that something bites. */
 let called = null;
 
-/** The three round buttons keep their places, whatever they do. */
+/** While something bites, the button in the corner is there to reel it in. */
 function showActions() {
-  const act = $("#act");
   const now = state.bite || state.reel;
+  // A last hasty tap must not open the menu.
+  if (!now && start.contains("hooked")) plank.rest(800);
   const wait = state.line && !now;
   if (now) together.hide();
+  // A pup that fishes by itself closes nothing.
+  if (now && !state.alone) plank.close();
   toys.reeling(state.reel);
   if (!state.bite && called) called = void lower(called);
   document.body.classList.toggle("hooked", now);
-  setIcon($("#act i"), wait && !state.alone ? "float" : now || state.alone ? "reel" : "cast");
-  const name = state.reel ? "Now!" : state.bite ? "Reel in" : wait ? "Fish along" : "Cast";
-  act.setAttribute("aria-label", name);
-  act.removeAttribute("title");
-  $("#act b").textContent = state.reel ? "Now!" : state.bite ? "Reel in" : !wait ? "Cast" : state.alone ? "Join in" : "Waiting";
-  // While it matters what to do, the sign over the bar says it.
-  act.dataset.tip = now ? "" : wait && !state.alone ? "Your line is out" : state.alone && wait ? "Your pup fishes by itself. Join in (Space)" : `${name} (Space)`;
-  act.classList.toggle("hot", now);
-  act.classList.toggle("waits", wait && !state.alone);
-  $("#pull").classList.toggle("away", !wait);
-  $("#pull").disabled = !wait;
-  // Until the first fish it says more, and louder.
-  const novice = state.playing && !now && !book.caught();
-  $("#hint").classList.toggle("guide", novice);
-  $("#hint").textContent = !novice ? "" : wait ? "Good! Now wait until something bites..."
+  const name = state.reel ? "Now!" : "Reel in";
+  $("#act").setAttribute("aria-label", name);
+  $("#act b").textContent = name;
+  // Until the first fish it says what to do.
+  const learns = !book.caught();
+  $("#hint").textContent = !state.playing || now || !learns || rooms.isInside() ? "" : wait ? "Good! Now wait until something bites..."
     : touch.matches ? "Tap the water to throw your line in!" : "Click the water or press Space to throw your line in!";
   const press = touch.matches ? "Tap" : "Space or click";
-  const learns = !book.caught();
-  $("#call").textContent = state.reel ? learns ? `${press} on the green part, three times!` : "" : state.bite ? `${BITES[state.least]}${learns ? ` ${press}!` : ""}` : "";
-  document.body.classList.toggle("wanted", now && state.least >= 2);
-  document.body.style.setProperty("--gem", `var(--rarity${state.least})`);
+  $("#call").textContent = state.reel ? state.pulled ? "Something rarer took the line!" : learns ? `${press} when the float is in the gold!` : "" : state.bite ? `${biteCall()}${learns ? ` ${press}!` : ""}` : "";
+  document.body.classList.toggle("wanted", now && state.rarity >= 2);
+  document.body.style.setProperty("--gem", `var(--rarity${state.rarity})`);
   showGoal();
 }
 
@@ -937,35 +1237,25 @@ function run(name, ...values) {
 // The bar moves on while a finger is lifted, so pressing counts.
 $("#act").addEventListener("pointerdown", (e) => e.button === 0 && act());
 $("#act").onclick = (e) => e.detail === 0 && act();
-$("#pull").onclick = () => run("pull_in");
-$("#sit").onclick = () => run("toggle_sit");
 
-const emotebar = $("#emotebar");
-
-function showEmotes(open) {
-  emotebar.hidden = !open;
-  $("#emotes").setAttribute("aria-expanded", open);
-}
-
-emotebar.append(...EMOTES.map(({ name, url }, n) => el("button", {
+$("#emotebar").append(...EMOTES.map(({ name, url }, n) => el("button", {
   type: "button", title: `${name} (${n + 1})`, "aria-label": name,
-  onclick: () => { run("emote", n); showEmotes(false); },
+  onclick: () => { run("emote", n); hushed(); },
 }, el("img", { src: url, alt: "" }))));
-$("#emotes").onclick = () => showEmotes(emotebar.hidden);
 
 const say = $("#say");
 
 // A mouse click must not leave a button focused, or Space would press it.
-for (const place of ["#hud", "#toy", "#meet", "#workbench"]) {
+for (const place of ["#hud", "#toy", "#meet", "#workbench", "#speech", "#answers"]) {
   $(place).addEventListener("mousedown", (e) => {
     if (!e.target.closest("button")) return;
     e.preventDefault();
     // Nor may the chat keep the keys, unless the button belongs to it.
-    if (!e.target.closest("#chat")) say.blur();
+    if (!e.target.closest("#chat, #speech")) say.blur();
   });
 }
 
-$("#chat form").onsubmit = (e) => {
+$("#speech").onsubmit = (e) => {
   e.preventDefault();
   if (say.value.trim()) {
     if (!net.online()) return void toast("Not connected. Your message waits here.");
@@ -977,59 +1267,102 @@ $("#chat form").onsubmit = (e) => {
   const more = touch.matches && say.value.trim();
   say.value = "";
   showSend();
-  if (!more) say.blur();
+  if (!more) hushed();
 };
 
-if (touch.matches) say.placeholder = "Say something";
-
-/** Phones have no Enter key that says "send". */
+/** Not every phone has a key that sends. */
 function showSend() {
-  const ready = touch.matches && say.value.trim().length > 0;
-  $("#send").hidden = !ready;
-  $("#emotes").hidden = ready;
+  $("#send").hidden = !touch.matches || !say.value.trim();
 }
 say.addEventListener("input", showSend);
-say.addEventListener("focus", () => { showEmotes(false); requestAnimationFrame(toEnd); });
-say.addEventListener("blur", () => {
-  start.remove("talking");
+say.addEventListener("focus", () => {
+  start.add("talking");
+  // Who writes needs the room and not the menu.
+  plank.close();
+  together.hide();
   requestAnimationFrame(toEnd);
 });
 
-/** The line to write in is put away while somebody builds. */
+/** The player marks something in the log, which takes the keyboard. */
+let marking = false;
+chatlog.addEventListener("pointerdown", (e) => { marking = e.pointerType === "mouse"; });
+function saidAll() {
+  start.remove("talking");
+  cover();
+  requestAnimationFrame(toEnd);
+}
+$("#speech").addEventListener("focusout", (e) => {
+  // The emotes belong to it as well.
+  if (marking || e.relatedTarget?.closest("#speech")) return void (marking = false);
+  saidAll();
+});
+
+/** The bubble over the pup opens, to write in. */
 function talk() {
+  // What is not shown cannot have the keyboard.
   start.add("talking");
   say.focus();
 }
-$("#talk").onclick = talk;
+
+/** Everything is said, and the bubble is gone. */
+function hushed() {
+  document.activeElement?.blur();
+  saidAll();
+  plank.close();
+}
 
 // The keyboard of a phone covers the lower part of the page.
-visualViewport?.addEventListener("resize", () => {
-  const covered = document.activeElement === say ? innerHeight - visualViewport.height - visualViewport.offsetTop : 0;
-  document.body.style.setProperty("--keyboard", `${Math.max(0, Math.round(covered))}px`);
-});
-
-function showSound() {
-  setIcon($("#mute i"), sound.isOn() ? "horn" : "hush");
-  $("#mute").setAttribute("aria-pressed", !sound.isOn());
+function cover() {
+  const view = window.visualViewport;
+  keyboard = view && start.contains("talking") ? Math.max(0, innerHeight - view.height - view.offsetTop) : 0;
+  room.at = -1000;
+  document.body.style.setProperty("--keyboard", `${Math.round(keyboard)}px`);
+  start.toggle("covered", keyboard > 0);
 }
-$("#mute").onclick = () => { sound.toggle(); showSound(); };
+visualViewport?.addEventListener("resize", cover);
+
+const showSound = () => plank.setSound(sound.isOn());
+function mutes() {
+  sound.toggle();
+  showSound();
+  if (!plank.isOpen()) toast(sound.isOn() ? "Sound is on." : "Sound is off.");
+}
 showSound();
 
 const openOptions = () => options.open({ onSound: showSound, askCode });
-book.connect({ raining: () => state.raining, onNews: (news) => $('[data-open="book"]').classList.toggle("news", news) });
-const windows = { creator: openCreator, book: book.open, toys: toys.open, people: openPeople, isles: () => isles.open(), options: openOptions };
+book.connect({ raining: () => state.raining, onNews: plank.setNews });
+const windows = { creator: () => openCreator(), book: book.open, toys: toys.open, people: openPeople, isles: () => isles.open(), options: openOptions };
 toys.connect((id) => state.pups.get(id)?.name ?? "Somebody");
-for (const button of document.querySelectorAll("[data-open]")) {
-  button.onclick = () => windows[button.dataset.open]();
+plank.connect({
+  choose(name) {
+    if (name === "mute") mutes();
+    else if (name === "build") build.begin();
+    else windows[name]();
+  },
+  // Its card and the bubble would stand in the same place.
+  opened: () => { together.hide(); room.at = -1000; },
+  closed: () => world.focus(),
+});
+
+profile.connect({
+  openFish(species) {
+    creator.close();
+    if (!$("#creator").open) book.openFish(species);
+  },
+});
+
+/** Whom the window with the looks is about. */
+const mine = () => ({ playing: true, name: state.pups.get(state.me)?.name ?? saved.get("name", "") });
+
+function openCreator(tab) {
+  creator.open({ ...mine(), tab });
 }
 
-function openCreator() {
-  creator.open({ playing: true, name: state.pups.get(state.me)?.name ?? saved.get("name", "") });
-}
+// The view goes back to the pup. Where nothing was on show, this does nothing.
+for (const id of ["#creator", "#toys"]) $(id).addEventListener("close", () => state.playing && run("leave_shop"));
 
 function showPeople() {
-  $("#online").textContent = state.pups.size;
-  $('[data-open="people"]').setAttribute("aria-label", `Pups here: ${state.pups.size}`);
+  plank.rename("people", `Pups here: ${state.pups.size}`);
   if ($("#people").open) fillPeople();
 }
 
@@ -1044,11 +1377,21 @@ function mute(id) {
     net.pump();
   }
   saved.set("muted", [...state.muted]);
+  p.fresh = null;
+  dressTitle(id);
+  together.refresh(id);
 }
 
 together.connect({
   me: () => state.me,
   name: (id) => state.pups.get(id)?.name,
+  about(id) {
+    const { who, voice, about } = state.pups.get(id);
+    return isMuted(id) ? { title: "", says: "", shows: [] } : { who, voice, title: profile.framed(profile.titleOf(about)), says: about.says, shows: about.shows };
+  },
+  change: () => openCreator("Me"),
+  /** What the own pup can do, for whoever has no keys: [icon, words, what]. */
+  moves: () => [boats.isAfloat() ? ["boat", "Back to the quay", () => run("get_out")] : ["sit", "Sit or stand", () => run("toggle_sit")], state.line && ["pull", "Pull the line in", () => run("pull_in")]].filter(Boolean),
   isMuted,
   mute,
   at(id) {
@@ -1059,6 +1402,21 @@ together.connect({
   closeWindows,
   news: (text) => addChat("", text, "news"),
   more: (id, hide) => isles.menuFor(state.pups.get(id).who, state.pups.get(id).name, hide),
+});
+
+boats.connect({
+  /** Where the own pup stands, in pixels of the art. */
+  me() {
+    const p = state.pups.get(state.me);
+    return p && !p.tag.hidden ? { x: p.at.left / size.dots, y: p.at.top / size.dots } : null;
+  },
+  moveTo,
+  onPage: (it) => [it.left, it.top].map((v) => v * size.scale / size.dots),
+  run(name, ...values) {
+    run(name, ...values);
+    world.focus();
+  },
+  touch: () => touch.matches,
 });
 
 /** The pup with this `who`, if it is here. */
@@ -1078,21 +1436,23 @@ build.connect({
   world, cursor, spot: (e) => spot(e), scale: () => size.scale,
   focus: () => world.focus(),
   clear() {
-    showEmotes(false);
     together.hide();
     toys.close();
     releaseKeys();
     if (state.line) run("pull_in");
   },
   toEnd: () => requestAnimationFrame(toEnd),
+  home: () => mayLeave(() => run("travel", state.who)),
+  left: () => state.playing && run("leave_shop"),
 });
 
 function fillPeople() {
   const cards = [...state.pups].map(([id, p]) => {
     const muted = isMuted(id);
     return el(muted ? "li.hushed" : "li", {},
-      id === state.me ? face(id) : el("button.bare", { type: "button", title: `Go to ${p.name}`, onclick: () => goTo(id) }, face(id)),
+      el("button.bare", { type: "button", title: id === state.me ? "See what others see" : `Go to ${p.name}`, onclick: () => goTo(id) }, face(id)),
       el("span", {}, p.name),
+      !muted && profile.titleOf(p.about) && el("small.byline", {}, profile.framed(profile.titleOf(p.about))),
       id === state.me ? el("small", {}, "you") : el("button.tool", {
         type: "button", title: muted ? `Listen to ${p.name} again` : `Mute ${p.name}`, "data-key": `mute ${id}`,
         onclick: () => { mute(id); fillPeople(); },
@@ -1104,7 +1464,7 @@ function fillPeople() {
 
 function goTo(id) {
   $("#people").close();
-  if (state.pups.get(id)?.tag.hidden) toast(`${state.pups.get(id).name} is somewhere else here. Take a walk!`);
+  if (id !== state.me && state.pups.get(id)?.tag.hidden) toast(`${state.pups.get(id).name} is somewhere else here. Take a walk!`);
   else together.show(id);
 }
 
@@ -1229,8 +1589,17 @@ const held = new Set();
 const stale = new Set();
 const sendKeys = () => pup.set_keys([...held].reduce((all, k) => all | WALK[k], 0));
 
+/** The key or pointer that is held down to scratch the sleeper. */
+let scratches = null;
+function scratching(by) {
+  scratches = by;
+  pup.press(by !== null);
+  net.pump();
+}
+
 function releaseKeys() {
   held.clear();
+  scratching(null);
   sendKeys();
 }
 
@@ -1250,7 +1619,7 @@ async function mayLeave(then) {
 const WINDOW_KEYS = { KeyC: "creator", KeyB: "book", KeyP: "people", KeyT: "toys", KeyI: "isles", KeyO: "options" };
 
 /** Answers a pup that asks for a hug, or one that invites. */
-const reply = (yes) => together.reply(yes) || isles.reply(yes);
+const reply = (yes) => together.reply(yes) || boats.answer(yes) || isles.reply(yes);
 const isAsked = () => together.waiting() || isles.waiting();
 
 /** Closes a window as its X does. */
@@ -1260,13 +1629,23 @@ const SHORTCUTS = {
   Space: act,
   KeyR: () => run("pull_in"),
   KeyX: () => run("toggle_sit"),
-  KeyE: () => (together.isOpen() ? together.hide() : together.show(pup.neighbour())),
+  KeyE() {
+    plank.close();
+    if (together.isOpen()) return together.hide();
+    if (pup.board()) return net.pump();
+    if (pup.scratch()) return scratching("KeyE");
+    const near = pup.neighbour();
+    if (near) together.show(near);
+    else if (pup.go_in()) net.pump();
+  },
   KeyY: () => reply(true),
   KeyN: () => reply(false),
   KeyH: () => build.begin() || isles.open(),
   KeyL: () => { together.letGo(); net.pump(); },
-  KeyM: () => $("#mute").click(),
+  KeyM: mutes,
   Enter: talk,
+  // Nothing comes between a pup and its fish.
+  Tab: () => (state.bite || state.reel) && !state.alone || plank.open(true),
 };
 
 addEventListener("keydown", (e) => {
@@ -1274,6 +1653,11 @@ addEventListener("keydown", (e) => {
   // Only walking goes by where the keys are.
   const key = printed(e);
   const typing = e.target.matches("input:not([type=range]), textarea, select");
+  // The menu goes first, and everything else stays.
+  if (e.code === "Escape" && plank.isOpen() && !typing && !document.querySelector("dialog:modal")) {
+    plank.close();
+    return e.preventDefault();
+  }
   if (state.playing && !typing && !document.querySelector("dialog:modal") && build.onKey(e, key)) return e.preventDefault();
   if (!state.playing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (typing && e.repeat && stale.has(e.code)) return e.preventDefault();
@@ -1293,15 +1677,18 @@ addEventListener("keydown", (e) => {
     return e.preventDefault();
   }
   if (e.code === "Escape") {
-    showEmotes(false);
+    if (start.contains("talking")) return hushed();
+    if (rooms.isInside() && !together.isOpen() && !typing) run("leave_room");
     together.hide();
     toys.close();
     e.target.blur();
   }
   if (typing) return;
+  // With the menu open it goes from one button to the next, as everywhere.
+  if (e.code === "Tab" && (plank.isOpen() || e.shiftKey || e.target.matches("button"))) return;
   // On the workbench only its own keys, the chat and the windows. The view
   // moves with the keys to walk.
-  if (build.isOn() && !["KeyP", "KeyI", "KeyO", "KeyY", "KeyN", "KeyM", "KeyL", "Enter"].includes(key) && !WALK[e.code]) return;
+  if (build.isOn() && !["KeyP", "KeyI", "KeyO", "KeyY", "KeyN", "KeyM", "KeyL", "Enter", "Tab"].includes(key) && !WALK[e.code]) return;
   if (WALK[e.code]) {
     e.preventDefault();
     if (held.has(e.code)) return;
@@ -1313,10 +1700,12 @@ addEventListener("keydown", (e) => {
     });
   }
   // Space and Enter keep working on a button reached with Tab.
-  if (e.repeat || (e.target.matches("button") && (e.code === "Space" || e.code === "Enter"))) return;
+  const reels = e.code === "Space" && (state.bite || state.reel) && !state.alone;
+  if (e.repeat || (e.target.matches("button") && !reels && (e.code === "Space" || e.code === "Enter"))) return;
   const digit = /^(?:Digit|Numpad)([1-8])$/.exec(e.code);
-  if (digit && together.isOpen()) together.choose(digit[1] - 1);
-  else if (digit) run("emote", digit[1] - 1);
+  if (digit || WINDOW_KEYS[key] || key === "KeyH") plank.close();
+  if (digit && together.isOpen() && !together.isOpen(state.me)) together.choose(digit[1] - 1);
+  else if (digit) rooms.answer(digit[1] - 1) || run("emote", digit[1] - 1);
   else if (WINDOW_KEYS[key]) windows[WINDOW_KEYS[key]]();
   else if (SHORTCUTS[key]) SHORTCUTS[key]();
   else return;
@@ -1325,6 +1714,7 @@ addEventListener("keydown", (e) => {
 addEventListener("keyup", (e) => {
   stale.delete(e.code);
   if (held.delete(e.code)) sendKeys();
+  if (scratches === printed(e)) scratching(null);
 });
 addEventListener("blur", releaseKeys);
 document.addEventListener("focusin", (e) => {
@@ -1357,17 +1747,19 @@ addEventListener("pointerdown", (e) => {
   if (e.clientX < left || e.clientX > right || e.clientY < top || e.clientY > bottom) {
     eatClick(e);
     shut(e.target);
-    // The menu is still to be seen behind it, and leads right to another one.
-    const next = [...document.querySelectorAll(".charm[data-open]")].find((button) => {
-      const at = button.getBoundingClientRect();
-      return e.clientX >= at.left && e.clientX < at.right && e.clientY >= at.top && e.clientY < at.bottom;
-    })?.dataset.open;
-    if (next && next !== e.target.id && !e.target.open) windows[next]();
+    // The paw is still to be seen behind it, and leads right to another one.
+    const at = $("#paw").getBoundingClientRect();
+    if (!e.target.open && e.clientX >= at.left && e.clientX < at.right && e.clientY >= at.top && e.clientY < at.bottom) plank.open();
   }
 });
 
-// Nor does the row of emotes stay open behind what one does next.
-addEventListener("pointerdown", (e) => { if (!e.target.closest?.("#chat")) showEmotes(false); }, { capture: true });
+/** Whether a place on the page is on the player's own pup, as in `pup_at`. */
+function isOwn(x, y) {
+  const me = state.pups.get(state.me);
+  // In a shop the feet are on the mat that leads out again.
+  const feet = rooms.isInside() ? -8 : 3;
+  return Boolean(me) && !me.tag.hidden && Math.abs(x - me.x) < 11 * size.scale && y > me.y - 30 * size.scale && y < me.y + feet * size.scale;
+}
 
 const spot = (e) => [e.clientX / size.scale, e.clientY / size.scale];
 /** The finger or button that is held on the ground: { id, at, walks }. */
@@ -1377,20 +1769,38 @@ const HOLD_MS = 450;
 world.addEventListener("pointerdown", (e) => {
   if (!state.playing || build.isOn() || e.button !== 0) return;
   eatClick(e);
-  showEmotes(false);
-  const wrote = document.activeElement === say;
+  // As beside every window, a press only closes it.
+  if (build.isShop()) return build.closeShop();
+  const wrote = start.contains("talking");
   document.activeElement?.blur();
+  if (wrote) saidAll();
   // On a phone this only puts the keyboard away, and a click beside an open
-  // menu only closes it.
+  // menu only closes it, unless there is a fish to be caught.
+  const waits = !state.bite && !state.reel;
+  if (plank.isOpen()) {
+    plank.close();
+    if (waits) return;
+  }
+  // "Tap!" means anywhere.
+  if (e.pointerType === "touch" && !waits && !state.alone) return act();
   if (wrote && e.pointerType === "touch") return;
   if (together.isOpen()) return together.hide();
   const at = spot(e);
   const what = pup.pointing(...at);
-  if (state.bite || state.reel || what === 2 || what >= 4) return run("click", ...at);
-  mayLeave(() => run("click", ...at));
-  if (what > 1) return;
+  if (what === 6 && !state.bite && !state.reel) {
+    run("click", ...at);
+    return scratching(e.pointerId);
+  }
+  if (waits && what !== 5 && isOwn(e.clientX, e.clientY)) return together.show(state.me);
+  // On the water a tap casts, and a boat is rowed by holding, wherever that is.
+  const taps = boats.rows() && waits && what === 2;
+  if (!taps) {
+    if (state.bite || state.reel || what === 2 || what >= 4) return run("click", ...at);
+    mayLeave(() => run("click", ...at));
+    if (what > 1) return;
+  }
   // Held down, the pup keeps walking towards the finger.
-  const mine = { id: e.pointerId, at, walks: false };
+  const mine = { id: e.pointerId, at, walks: false, taps: taps && at };
   press = mine;
   setTimeout(() => {
     if (press !== mine || asking) return;
@@ -1404,17 +1814,23 @@ addEventListener("pointermove", (e) => {
   mouse = over ? spot(e) : null;
   if (press?.id !== e.pointerId) return;
   press.at = spot(e);
+  // A finger that wanders does not mean to cast.
+  if (press.taps && Math.hypot(press.at[0] - press.taps[0], press.at[1] - press.taps[1]) > 7) press.walks = true;
   if (press.walks) pup.steer(...press.at);
 }, { passive: true });
 for (const type of ["pointerup", "pointercancel", "blur"]) {
   addEventListener(type, (e) => {
+    if (scratches === e.pointerId) scratching(null);
     if (!press || (e.pointerId ?? press.id) !== press.id) return;
-    if (press.walks) pup.rest();
+    const { walks, taps } = press;
     press = null;
+    if (walks) pup.rest();
+    else if (taps && type === "pointerup") run("click", ...taps);
   });
 }
 // The log lets clicks through to the world, but not the wheel.
 world.addEventListener("wheel", (e) => {
+  if (!start.contains("talking")) return;
   const { left, right, top, bottom } = chatlog.getBoundingClientRect();
   if (e.clientX > left && e.clientX < right && e.clientY > top && e.clientY < bottom) chatlog.scrollBy(0, e.deltaY);
 }, { passive: true });
@@ -1436,7 +1852,7 @@ addEventListener("pointerdown", (e) => {
   eatClick(e);
   [...note.querySelectorAll("button")].find(under)?.click();
 }, { capture: true });
-addEventListener("resize", fit);
+addEventListener("resize", () => { fit(); if (!start.contains("talking")) toEnd(); });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     releaseKeys();

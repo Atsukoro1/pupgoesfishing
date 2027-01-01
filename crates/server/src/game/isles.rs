@@ -6,6 +6,7 @@ use super::{Game, LAKE, Session, saved};
 use pup_shared::isle::{Edit, Isle, LAND_SLOT, ISLE_SLOT, MAX_TITLE_CHARS, NO_FISH, No, Rules, Thing, each_of};
 use pup_shared::map::Map;
 use pup_shared::proto::{Friend, Host, Motion, Pose, ServerMsg, Trust, clean_text};
+use pup_shared::room::{ROOMS, of_place};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
@@ -25,20 +26,24 @@ pub(super) enum About {
     Key,
 }
 
-/// The lake, and the isles that are open: those where somebody is or whose
-/// owner is in the game.
+/// The lake, the insides of its shops, and the isles that are open: those where
+/// somebody is or whose owner is in the game.
 pub(super) struct Places {
     pub lake: Map,
+    pub rooms: [Map; ROOMS.len()],
     pub isles: HashMap<u32, Home>,
 }
 
 impl Places {
     pub fn new() -> Self {
-        Places { lake: Map::lake(), isles: HashMap::new() }
+        Places { lake: Map::lake(), rooms: std::array::from_fn(|n| Map::of_room(n as u8)), isles: HashMap::new() }
     }
 
     pub fn map(&self, place: u32) -> &Map {
-        self.isles.get(&place).map_or(&self.lake, |home| &home.map)
+        match of_place(place) {
+            Some(shop) => &self.rooms[shop as usize],
+            None => self.isles.get(&place).map_or(&self.lake, |home| &home.map),
+        }
     }
 }
 

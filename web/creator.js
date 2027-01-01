@@ -5,6 +5,7 @@ import { catalog, picture, pup, put, take, view as memory } from "./wasm.js";
 import { $, copy, el, fill, goes, icon, lower, number, printed, raise, saved, toast } from "./dom.js";
 import { box as picker, css, match, pickColor } from "./picker.js";
 import { online, pump } from "./net.js";
+import * as profile from "./profile.js";
 
 const dialog = $("#creator");
 const SHARE = "PUP1-";
@@ -25,6 +26,8 @@ let owned = new Set();
 const ordered = new Set();
 let coins = 0;
 let playing = false;
+/** In a shop, the rows of clothes that it sells. */
+let sold = null;
 let name = "";
 let onName = () => {};
 
@@ -159,6 +162,12 @@ function paidOnly(bytes = now, slots = missing(bytes).map(({ slot }) => slot)) {
 }
 
 const takeOff = (slots) => change("undress", () => pup.edit_set(put(paidOnly(now, slots))));
+
+/** What the player's pup wears, by slot, "" for nothing. */
+export const outfit = () => catalog.slots.map(({ items }, slot) => {
+  const row = own ? wear(own.look, slot) : 0;
+  return row ? items[row][0].toLowerCase() : "";
+});
 
 export function setOwned(list) {
   owned = new Set(list.map(([slot, row]) => `${slot},${row}`));
@@ -355,6 +364,7 @@ for (const type of ["pointerdown", "mousedown", "click"]) {
 }
 
 dialog.addEventListener("close", () => {
+  profile.keep();
   closePicker();
   if (settled) return;
   // Something else than this window closed it.
@@ -675,7 +685,7 @@ function row(kind, label, names, chosen, pick, due = () => false) {
   });
   nav.onkeydown = (e) => {
     const at = buttons.indexOf(document.activeElement);
-    const to = aim(e.key, at, buttons.length, 1);
+    const to = aim(e.key, at, buttons.filter((button) => !button.hidden).length, 1);
     if (at < 0 || to === null) return;
     e.preventDefault();
     if (to === at) return;
@@ -908,11 +918,14 @@ const parts = {
       list: cards,
     };
   },
+
+  // Kept at once and by itself, so it is no part of the draft.
+  Me: profile.tab,
 };
 
 // --- the window ------------------------------------------------------------------
 
-const TABS = { Breeds: "paw", Body: "brush", Clothes: "shirt", Mark: "star", Kept: "chest" };
+const TABS = { Breeds: "paw", Body: "brush", Clothes: "shirt", Mark: "star", Kept: "chest", Me: "talk" };
 const POSES = ["Stand", "Sit", "Walk"];
 
 const canvas = el("canvas.big", { width: 120, height: 104, title: "Drag to turn" });
@@ -1019,6 +1032,7 @@ function refresh(goesOn = false) {
 
 /** Shows the part of the tab that is chosen now. */
 function showPart() {
+  profile.keep();
   closePicker();
   updates = updates.slice(0, sub.firstChild ? 1 : 0);
   [prices, thumbs] = [[], []];
@@ -1039,7 +1053,8 @@ function showTab() {
   updates = [];
   sub.replaceChildren(...(tab === "Body" ? subnav("Body", catalog.parts.map((p) => p.name))
     : tab === "Clothes" ? subnav("Clothes", catalog.slots.map((s) => s.name), dueTab) : []));
-  sub.hidden = !sub.firstChild;
+  if (sold) [...$("nav", sub).children].forEach((button, slot) => { button.hidden = !sold.includes(slot); });
+  sub.hidden = !sub.firstChild || sold?.length === 1;
   tabs.update();
   showPart();
 }
@@ -1113,6 +1128,22 @@ export function open(options) {
   if (!left || !same(left, before)) [past, future] = [[], []];
   lastChange.key = "";
   updates = [];
+  // A pup that is not at the lake yet has nothing to tell.
+  tabs.buttons.at(-1).hidden = !playing;
+  if (options.tab) tab = options.tab;
+  sold = options.slots ?? null;
+  dialog.classList.toggle("shop", Boolean(sold));
+  tabs.nav.hidden = Boolean(sold);
+  if (sold) {
+    // In a shop there is only what it sells, and one goes on where one was.
+    tab = "Clothes";
+    if (sold.includes(options.slot)) place.Clothes = options.slot;
+    else if (!sold.includes(place.Clothes)) [place.Clothes] = sold;
+  }
+  const title = options.title ?? "My pup";
+  $(".sign", dialog).textContent = title;
+  dialog.setAttribute("aria-label", title);
+  if (!playing && tab === "Me") tab = "Breeds";
   refresh();
   show();
   showTab();

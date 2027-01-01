@@ -3,8 +3,12 @@
 
 mod isles;
 
+use crate::game::Stray;
+use pup_shared::byname::Earned;
+use pup_shared::drift::Run;
 use pup_shared::proto::LogEntry;
 use pup_shared::look::{Look, Slot};
+use pup_shared::rules::Catch;
 use pup_shared::voice::Voice;
 use rusqlite::{Connection, OptionalExtension, Result, params};
 use sha2::{Digest, Sha256};
@@ -22,6 +26,14 @@ pub struct Account {
     pub stay: Option<Stay>,
     pub owned: Vec<(u8, u8)>,
     pub log: Vec<LogEntry>,
+    pub bynames: Vec<Earned>,
+    /// The byname it wears, `None` if it never had any.
+    pub byname: Option<u8>,
+    /// The species that was caught last.
+    pub smell: Option<u16>,
+    pub says: String,
+    /// The fish chosen for others to see.
+    pub shows: Vec<u16>,
 }
 
 /// A place on an isle that a pup may come back to.
@@ -32,6 +44,17 @@ pub struct Stay {
     pub at: (u16, u16),
     /// Who came by invitation may come back until then.
     pub until: u64,
+}
+
+/// Somebody has landed the fish with the float of a pup.
+const LANDED: &str = "UPDATE strays SET by_who = ?2, by_name = ?3 WHERE account = ?1";
+
+/// A fish with the float of a pup that another one has landed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Landed {
+    pub catch: Catch,
+    pub by: u32,
+    pub name: String,
 }
 
 pub struct Db(Connection);
@@ -66,7 +89,7 @@ const SCHEMA: &str = "
 
 /// Changes to saved games since the first version, oldest first. SQLite counts
 /// in `user_version` how many of them a file has seen.
-const CHANGES: [&str; 2] = [
+const CHANGES: [&str; 5] = [
     "ALTER TABLE accounts ADD COLUMN voice BLOB",
     // `isle` and what follows it tell where on an isle a pup is.
     "CREATE TABLE isles (
@@ -92,6 +115,41 @@ const CHANGES: [&str; 2] = [
     ALTER TABLE accounts ADD COLUMN isle_x INTEGER;
     ALTER TABLE accounts ADD COLUMN isle_y INTEGER;
     ALTER TABLE accounts ADD COLUMN isle_until INTEGER NOT NULL DEFAULT 0;",
+    // `row` is a row of `byname::BYNAMES`, and `shows` a list of species with two
+    // bytes each.
+    "CREATE TABLE bynames (
+        account   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        row       INTEGER NOT NULL,
+        earned_ms INTEGER NOT NULL,
+        friend    INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+        PRIMARY KEY (account, row)
+    ) WITHOUT ROWID;
+    ALTER TABLE accounts ADD COLUMN byname INTEGER;
+    ALTER TABLE accounts ADD COLUMN smell INTEGER;
+    ALTER TABLE accounts ADD COLUMN says TEXT NOT NULL DEFAULT '';
+    ALTER TABLE accounts ADD COLUMN shows BLOB NOT NULL DEFAULT x'';",
+    // A fish that got away with the float of a pup. `by_name` is set once another
+    // pup has landed it, until the player hears of it.
+    "CREATE TABLE strays (
+        account  INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+        species  INTEGER NOT NULL,
+        size_mm  INTEGER NOT NULL,
+        shiny    INTEGER NOT NULL,
+        seed     INTEGER NOT NULL,
+        color    INTEGER NOT NULL,
+        tired    INTEGER NOT NULL,
+        x        INTEGER NOT NULL,
+        y        INTEGER NOT NULL,
+        since_ms INTEGER NOT NULL,
+        dash     INTEGER NOT NULL,
+        by_who   INTEGER,
+        by_name  TEXT
+    );",
+    // The lake became three islands, where every old place is somewhere else, or
+    // in the sky. Pups arrive once more like new ones, and floats that got away
+    // swim on from off the end of the dock. Places on isles stay what they are.
+    "UPDATE accounts SET x = NULL, y = NULL;
+    UPDATE strays SET x = 752, y = 1210;",
 ];
 
 /// What was free before everything got a price. Pups keep what they wear.
@@ -208,6 +266,11 @@ impl Db {
             stay: None,
             owned: Vec::new(),
             log: Vec::new(),
+            bynames: Vec::new(),
+            byname: None,
+            smell: None,
+            says: String::new(),
+            shows: Vec::new(),
         };
         Ok((account, code))
     }
@@ -216,7 +279,7 @@ impl Db {
         let found = self
             .0
             .query_row(
-                "SELECT id, name, look, coins, x, y, voice, isle, isle_x, isle_y, isle_until
+                "SELECT id, name, look, coins, x, y, voice, isle, isle_x, isle_y, isle_until, byname, smell, says, shows
                  FROM accounts WHERE code_hash = ?1",
                 [hash_code(code)],
                 |r| {
@@ -238,6 +301,11 @@ impl Db {
                         stay: isle.zip(there).map(|(isle, at)| Stay { isle, at, until }),
                         owned: Vec::new(),
                         log: Vec::new(),
+                        bynames: Vec::new(),
+                        byname: r.get(11)?,
+                        smell: r.get(12)?,
+                        says: r.get(13)?,
+                        shows: r.get::<_, Vec<u8>>(14)?.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect(),
                     })
                 },
             )
@@ -262,6 +330,20 @@ impl Db {
                 })
             })?
             .collect::<Result<_>>()?;
+        account.bynames = self
+            .0
+            .prepare_cached(
+                "SELECT row, earned_ms, friends.name FROM bynames
+                 LEFT JOIN accounts AS friends ON friends.id = friend WHERE account = ?1",
+            )?
+            .query_map([account.id], |r| {
+                Ok(Earned {
+                    row: r.get(0)?,
+                    ms: r.get::<_, i64>(1)? as u64,
+                    friend: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                })
+            })?
+            .collect::<Result<_>>()?;
         Ok(Some(account))
     }
 
@@ -273,9 +355,89 @@ impl Db {
              VALUES (?1, ?2, ?3, ?4, ?5)",
         )?
         .execute(params![account, e.species, e.count, e.best_mm, e.shinies])?;
-        tx.prepare_cached("UPDATE accounts SET coins = ?2 WHERE id = ?1")?
-            .execute(params![account, coins])?;
+        tx.prepare_cached("UPDATE accounts SET coins = ?2, smell = ?3 WHERE id = ?1")?
+            .execute(params![account, coins, e.species])?;
         tx.commit()
+    }
+
+    /// Every fish that swims around with a float.
+    pub fn load_strays(&self) -> Result<Vec<Stray>> {
+        self.0
+            .prepare(
+                "SELECT account, name, color, species, size_mm, shiny, seed, tired, strays.x, strays.y, since_ms, dash, seen_ms
+                 FROM strays JOIN accounts ON accounts.id = account WHERE by_name IS NULL",
+            )?
+            .query_map([], |r| {
+                Ok(Stray {
+                    who: r.get(0)?,
+                    name: r.get(1)?,
+                    color: r.get(2)?,
+                    catch: Catch { species: r.get(3)?, size_mm: r.get(4)?, shiny: r.get(5)? },
+                    seed: r.get(6)?,
+                    tired: r.get(7)?,
+                    run: Run { at: (r.get(8)?, r.get(9)?), since: r.get::<_, i64>(10)? as u64, dash: r.get(11)? },
+                    seen_ms: r.get::<_, i64>(12)? as u64,
+                })
+            })?
+            .collect()
+    }
+
+    pub fn save_stray(&self, s: &Stray) -> Result<()> {
+        let (catch, run) = (s.catch, s.run);
+        self.0
+            .prepare_cached(
+                "INSERT OR REPLACE INTO strays (account, species, size_mm, shiny, seed, color, tired, x, y, since_ms, dash)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            )?
+            .execute(params![
+                s.who, catch.species, catch.size_mm, catch.shiny, s.seed, s.color, s.tired, run.at.0, run.at.1, run.since as i64, run.dash
+            ])
+            .map(drop)
+    }
+
+    pub fn drop_stray(&self, who: u32) -> Result<()> {
+        self.0.execute("DELETE FROM strays WHERE account = ?1", [who]).map(drop)
+    }
+
+    /// Another pup has landed the fish while its own one is not in the game. The
+    /// book has it at once, and the player hears of it later.
+    pub fn bring_home(&mut self, who: u32, landed: &Landed) -> Result<()> {
+        let tx = self.0.transaction()?;
+        let c = landed.catch;
+        tx.execute(
+            "INSERT INTO catches (account, species, count, best_mm, shinies) VALUES (?1, ?2, 1, ?3, ?4)
+             ON CONFLICT (account, species) DO UPDATE SET
+             count = count + 1, best_mm = max(best_mm, excluded.best_mm), shinies = shinies + excluded.shinies",
+            params![who, c.species, c.size_mm, c.shiny],
+        )?;
+        tx.execute("UPDATE accounts SET smell = ?2 WHERE id = ?1", params![who, c.species])?;
+        tx.execute(LANDED, params![who, landed.by, landed.name])?;
+        tx.commit()
+    }
+
+    /// The same for a pup that is in the game, and has the page already.
+    pub fn landed_stray(&self, who: u32, landed: &Landed) -> Result<()> {
+        self.0.execute(LANDED, params![who, landed.by, landed.name]).map(drop)
+    }
+
+    /// What was landed for a pup, as long as the player has not heard of it.
+    pub fn landed(&self, account: i64) -> Result<Option<Landed>> {
+        self.0
+            .prepare_cached("SELECT species, size_mm, shiny, by_who, by_name FROM strays WHERE account = ?1 AND by_name IS NOT NULL")?
+            .query_row([account], |r| {
+                let catch = Catch { species: r.get(0)?, size_mm: r.get(1)?, shiny: r.get(2)? };
+                Ok(Landed { catch, by: r.get(3)?, name: r.get(4)? })
+            })
+            .optional()
+    }
+
+    pub fn forget_landed(&self, account: i64) -> Result<()> {
+        self.0.execute("DELETE FROM strays WHERE account = ?1 AND by_name IS NOT NULL", [account]).map(drop)
+    }
+
+    /// The pup is in the game now.
+    pub fn seen(&self, account: i64, now: u64) -> Result<()> {
+        self.0.execute("UPDATE accounts SET seen_ms = ?2 WHERE id = ?1", params![account, now as i64]).map(drop)
     }
 
     /// Stores a purchase together with the coins left.
@@ -287,6 +449,36 @@ impl Db {
         )?;
         tx.execute("UPDATE accounts SET coins = ?2 WHERE id = ?1", params![account, coins])?;
         tx.commit()
+    }
+
+    /// Where a pup was when it left the lake.
+    #[cfg(test)]
+    pub fn place_of(&self, account: i64) -> Option<(u16, u16)> {
+        let at = |r: &rusqlite::Row| Ok(Some((r.get::<_, Option<u16>>(0)?, r.get::<_, Option<u16>>(1)?)));
+        let (x, y) = self.0.query_row("SELECT x, y FROM accounts WHERE id = ?1", [account], at).unwrap()?;
+        x.zip(y)
+    }
+
+    /// A byname that was earned, and who else was part of it.
+    pub fn save_byname(&self, account: i64, row: u8, ms: u64, friend: Option<i64>) -> Result<()> {
+        self.0
+            .prepare_cached("INSERT OR IGNORE INTO bynames (account, row, earned_ms, friend) VALUES (?1, ?2, ?3, ?4)")?
+            .execute(params![account, row, ms as i64, friend])
+            .map(drop)
+    }
+
+    /// What a player decided to show of the pup.
+    pub fn save_self(&self, account: i64, byname: Option<u8>, says: &str, shows: &[u16]) -> Result<()> {
+        let shows: Vec<u8> = shows.iter().flat_map(|id| id.to_le_bytes()).collect();
+        self.0
+            .prepare_cached("UPDATE accounts SET byname = ?2, says = ?3, shows = ?4 WHERE id = ?1")?
+            .execute(params![account, byname, says, shows])
+            .map(drop)
+    }
+
+    #[cfg(test)]
+    pub fn forget_smell(&self, account: i64) {
+        self.0.execute("UPDATE accounts SET smell = NULL WHERE id = ?1", [account]).unwrap();
     }
 
     pub fn save_profile(&self, account: i64, name: &str, look: &Look, voice: Voice) -> Result<()> {
@@ -391,7 +583,7 @@ mod tests {
         db.update().unwrap(); // a second start changes nothing
         let pup = db.load("abcd").unwrap().unwrap();
         assert_eq!((pup.name.as_str(), pup.look, pup.voice, pup.coins), ("Žofka", look, voice, 4321));
-        assert_eq!((pup.at, pup.stay), (Some((700, 900)), None));
+        assert_eq!((pup.at, pup.stay), (None, None));
         // The hat that once was free is only a gift to pups of the first version.
         assert_eq!(pup.owned, [(5, 3)]);
         assert_eq!(pup.log, [LogEntry { species: 41, count: 9, best_mm: 320, shinies: 1 }]);
@@ -399,6 +591,109 @@ mod tests {
         db.save_isle(5, b"an isle").unwrap();
         db.save_purchase(5, 6, 6, 4000).unwrap();
         assert_eq!(db.load_isle(5).unwrap().unwrap().bytes, b"an isle");
+    }
+
+    #[test]
+    fn pups_from_before_the_bynames_keep_everything() {
+        let old = Connection::open_in_memory().unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        CHANGES[..2].iter().for_each(|change| old.execute_batch(change).unwrap());
+        old.pragma_update(None, "user_version", 2).unwrap();
+        old.execute(
+            "INSERT INTO accounts (id, code_hash, name, look, coins, created_ms, seen_ms) VALUES (5, ?1, 'Rex', ?2, 9, 1, 2)",
+            params![hash_code("ABCD"), Look::default().to_bytes()],
+        )
+        .unwrap();
+        old.execute_batch("INSERT INTO catches VALUES (5, 41, 9, 320, 1)").unwrap();
+
+        let db = Db::prepare(old).unwrap();
+        db.update().unwrap(); // a second start changes nothing
+        let pup = db.load("abcd").unwrap().unwrap();
+        assert_eq!((pup.coins, pup.log.len()), (9, 1));
+        assert_eq!((pup.byname, pup.smell, pup.says.as_str()), (None, None, ""));
+        assert!(pup.bynames.is_empty() && pup.shows.is_empty());
+        db.save_self(5, Some(3), "haf", &[41, 999]).unwrap();
+        db.save_byname(5, 3, 77, Some(5)).unwrap();
+        db.save_byname(5, 3, 99, None).unwrap();
+        let pup = db.load("abcd").unwrap().unwrap();
+        assert_eq!((pup.byname, pup.says.as_str(), &pup.shows[..]), (Some(3), "haf", &[41, 999][..]));
+        assert_eq!(pup.bynames, [Earned { row: 3, ms: 77, friend: "Rex".into() }]);
+    }
+
+    #[test]
+    fn pups_from_before_the_floats_can_lose_one() {
+        let old = Connection::open_in_memory().unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        CHANGES[..3].iter().for_each(|change| old.execute_batch(change).unwrap());
+        old.pragma_update(None, "user_version", 3).unwrap();
+        old.execute(
+            "INSERT INTO accounts (id, code_hash, name, look, coins, created_ms, seen_ms) VALUES (5, ?1, 'Rex', ?2, 9, 1, 2)",
+            params![hash_code("ABCD"), Look::default().to_bytes()],
+        )
+        .unwrap();
+
+        let mut db = Db::prepare(old).unwrap();
+        db.update().unwrap();
+        let catch = Catch { species: 64, size_mm: 900, shiny: true };
+        let run = Run { at: (768, 634), since: 1 << 41, dash: true };
+        let stray = Stray { who: 5, name: "Rex".into(), color: 0xEC7867, catch, seed: u32::MAX, tired: 2, run, seen_ms: 2 };
+        db.save_stray(&stray).unwrap();
+        assert_eq!(db.load_strays().unwrap(), [stray]);
+        assert_eq!(db.landed(5).unwrap(), None);
+        db.forget_landed(5).unwrap(); // leaves one alone that still swims
+        let landed = Landed { catch, by: 9, name: "Mochi".into() };
+        db.bring_home(5, &landed).unwrap();
+        assert_eq!(db.load_strays().unwrap(), []);
+        let pup = db.load("abcd").unwrap().unwrap();
+        assert_eq!((pup.coins, pup.smell, &pup.log[..]), (9, Some(64), &[LogEntry { species: 64, count: 1, best_mm: 900, shinies: 1 }][..]));
+        assert_eq!(db.landed(5).unwrap(), Some(landed));
+        db.forget_landed(5).unwrap();
+        assert_eq!(db.landed(5).unwrap(), None);
+    }
+
+    #[test]
+    fn pups_from_before_the_islands_keep_everything_but_their_place() {
+        let old = Connection::open_in_memory().unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        CHANGES[..4].iter().for_each(|change| old.execute_batch(change).unwrap());
+        old.pragma_update(None, "user_version", 4).unwrap();
+        for id in [5, 6] {
+            old.execute(
+                "INSERT INTO accounts (id, code_hash, name, look, coins, x, y, created_ms, seen_ms) VALUES (?1, ?2, 'Rex', ?3, 9, 700, 90, 1, 2)",
+                params![id, hash_code(&format!("ABCD{id}")), Look::default().to_bytes()],
+            )
+            .unwrap();
+        }
+        old.execute_batch(
+            "INSERT INTO owned VALUES (5, 5, 3);
+             INSERT INTO catches VALUES (5, 41, 9, 320, 1);
+             INSERT INTO isles (account, title, link, isle) VALUES (5, 'Home', 'link', x'0102');
+             UPDATE accounts SET isle = 5, isle_x = 333, isle_y = 444, isle_until = 77 WHERE id = 6;
+             INSERT INTO strays (account, species, size_mm, shiny, seed, color, tired, x, y, since_ms, dash)
+             VALUES (5, 64, 900, 1, 3, 255, 2, 20, 30, 1000, 0);",
+        )
+        .unwrap();
+
+        let db = Db::prepare(old).unwrap();
+        let [rex, guest] = ["ABCD5", "ABCD6"].map(|code| db.load(code).unwrap().unwrap());
+        assert_eq!((rex.at, rex.coins, &rex.owned[..], rex.log.len()), (None, 9, &[(5, 3)][..], 1));
+        assert_eq!((guest.at, guest.stay), (None, Some(Stay { isle: 5, at: (333, 444), until: 77 })));
+        assert_eq!(db.load_isle(5).unwrap().unwrap().bytes, [1, 2]);
+        // The fish is in the water, now and later.
+        let map = pup_shared::map::Map::lake();
+        let [stray] = &db.load_strays().unwrap()[..] else { panic!("the float is gone") };
+        assert_eq!((stray.catch, stray.tired), (Catch { species: 64, size_mm: 900, shiny: true }, 2));
+        let drift = pup_shared::drift::Way::new(stray.run, stray.who);
+        for s in 0..600 {
+            let spot = drift.at(1000 + s * 997);
+            // It swims under docks as well.
+            let tile = map.tile_at(spot.x as i32, spot.y as i32);
+            assert!(tile.is_water() || tile == pup_shared::map::Tile::Dock, "on land at {} {}", spot.x, spot.y);
+        }
+        // Only once: from now on places are kept.
+        db.save_place(5, Some((800, 1300)), None, 9).unwrap();
+        db.update().unwrap();
+        assert_eq!(db.load("ABCD5").unwrap().unwrap().at, Some((800, 1300)));
     }
 
     #[test]

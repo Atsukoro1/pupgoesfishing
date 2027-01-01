@@ -1,7 +1,7 @@
 //! The tiles that a stroke covers: patches of ground, and lines of wall.
 
-use pup_shared::isle::{Edit, MAX_MANY, MAX_TILES};
-use pup_shared::map::{H, TILE, W};
+use pup_shared::isle::{Edit, H, MAX_MANY, MAX_TILES, W};
+use pup_shared::map::TILE;
 use std::collections::HashSet;
 
 /// Column and row on the map.

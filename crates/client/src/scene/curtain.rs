@@ -7,19 +7,17 @@ use crate::canvas::{Canvas, OPAQUE, bayer};
 use crate::light::sky;
 
 impl Scene {
-    /// Keeps the last picture, for `draw_closing`.
+    /// Keeps the last picture, for `draw_left_behind`.
     pub fn close(&mut self) {
         self.left_behind = Some(self.frame.clone());
     }
 
-    /// The picture of the place that is left, with clouds over it: from 0.0,
-    /// where it can be seen, to 1.0.
-    pub fn draw_closing(&mut self, closed: f32, clock: u32, minute: f32) {
+    /// The picture of the place that is left, before something closes over it.
+    pub fn draw_left_behind(&mut self) {
         self.walkers.clear();
         if let Some(old) = self.left_behind.as_ref().filter(|old| (old.w, old.h) == (self.frame.w, self.frame.h)) {
             self.frame.px.copy_from_slice(&old.px);
         }
-        self.draw_curtain(closed, clock, minute);
     }
 
     /// Clouds come in from all sides. The middle, where the pup is, is the

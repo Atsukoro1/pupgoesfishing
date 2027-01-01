@@ -55,7 +55,7 @@ fn window(c: &mut Canvas, (x, y): (f32, f32), r: f32) {
 }
 
 /// A door with a round top; `x`, `foot` is the middle of its sill.
-fn door(c: &mut Canvas, (x, foot): (i32, i32), (half, high): (i32, i32), tones: &Tones) {
+pub(super) fn door(c: &mut Canvas, (x, foot): (i32, i32), (half, high): (i32, i32), tones: &Tones) {
     let inside = |px: i32, py: i32, grow: i32| {
         let (dx, dy) =
             ((px - x) as f32 / (half + grow) as f32, (py - (foot - high + half)) as f32 / (half + grow) as f32);
@@ -691,7 +691,7 @@ pub fn hut(look: usize) -> Sprite {
     sprite(c, (44, foot), 0.0, 34)
 }
 
-fn chimney(c: &mut Canvas, x: i32, (top, bottom): (i32, i32), tones: &Tones) {
+pub(super) fn chimney(c: &mut Canvas, x: i32, (top, bottom): (i32, i32), tones: &Tones) {
     part(c, |c| {
         for y in top..bottom {
             for px in x - 3..=x + 3 {

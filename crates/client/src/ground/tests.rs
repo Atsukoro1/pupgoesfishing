@@ -1,4 +1,5 @@
 use super::*;
+use crate::scene::place::Place;
 use pup_shared::isle::{Edit, ITEMS, Isle, Make, NO_FISH, Rules, Thing};
 use pup_shared::rng::Rng;
 
@@ -10,8 +11,8 @@ fn sum(g: &Ground) -> u64 {
 }
 
 #[test]
-fn the_lake_looks_as_it_always_did() {
-    assert_eq!(sum(&Ground::paint(&Map::lake())), 4_542_787_301_001_828_739);
+fn the_islands_look_as_they_always_did() {
+    assert_eq!(sum(&Ground::paint(&Map::lake())), 16_598_099_159_814_720_048);
 }
 
 /// An isle of the largest size, painted at random in strokes and patches.
@@ -79,7 +80,7 @@ fn a_change_looks_as_if_everything_was_painted() {
             }
             let [left, top, right, bottom] = ground.repaint(&Map::of_isle(&isle, 1), &tiles);
             for i in (0..land.len()).filter(|&i| land[i] != ground.land[i] || depth[i] != ground.depth[i]) {
-                let (x, y) = (i as i32 % WORLD_W, i as i32 / WORLD_W);
+                let (x, y) = (i as i32 % ground.w, i as i32 / ground.w);
                 let inside = (left..right).contains(&x) && (top..bottom).contains(&y);
                 assert!(inside, "isle {n}: {x},{y} changed outside of what was reported for {tiles:?}");
             }
@@ -88,7 +89,7 @@ fn a_change_looks_as_if_everything_was_painted() {
         let whole = Ground::paint(&Map::of_isle(&isle, 1));
         let same = |i: usize| whole.land[i] == ground.land[i] && whole.depth[i] == ground.depth[i];
         if let Some(i) = (0..whole.land.len()).find(|&i| !same(i)) {
-            panic!("isle {n}: {},{} differs after {done:?}", i as i32 % WORLD_W, i as i32 / WORLD_W);
+            panic!("isle {n}: {},{} differs after {done:?}", i as i32 % ground.w, i as i32 / ground.w);
         }
         assert!(whole.warm == ground.warm);
     }
@@ -108,6 +109,11 @@ fn speed() {
     }
     let millis = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0;
     let map = Map::of_isle(&isle, 1);
+    for (name, make) in [("the map of the lake", Map::lake as fn() -> Map), ("the map and all that is worked out from it", || Place::new(Map::lake()).map)] {
+        let start = std::time::Instant::now();
+        std::hint::black_box(make());
+        println!("{name}: {:.1} ms", millis(start));
+    }
     // The lake tells how fast this computer is just now.
     for (name, map) in [("the lake", &Map::lake()), ("a whole isle", &map)] {
         let mut best = f64::MAX;

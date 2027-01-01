@@ -6,14 +6,16 @@ use pup_client::art_pup::{self, Frame};
 use pup_client::art_toys::{self, Moment};
 use pup_client::canvas::{Canvas, OPAQUE, mix};
 use pup_client::dice;
-use pup_client::scene::{LineView, PupView, Scene, ToyView, View};
+use pup_client::scene::{AnswerView, FishView, LineView, PupView, Scene, StrayView, ToyView, View};
 use pup_shared::fish;
 use pup_shared::proto::Dir;
-use pup_shared::map::CAST_RANGE;
+use pup_shared::map::land::REALMS;
+use pup_shared::map::{CAST_RANGE, TILE};
 use pup_shared::look::{Look, PARTS, SLOTS, Slot, items, presets};
 use pup_shared::rng::Rng;
 use pup_shared::together::DEEDS;
 use pup_shared::toys::{self, State, TOYS};
+use pup_shared::whale;
 use std::path::Path;
 
 /// Writes an uncompressed PNG, enlarged `zoom` times.
@@ -260,28 +262,72 @@ fn shot_with(
             lift: 0,
             asks: None,
             caged: false,
+            cup: tea(c),
             art,
             sitting: c.4,
             emote: None,
             prize: None,
             exhaling: false,
             between: None,
+            fled: None,
             line: c.5.map(|(dx, dy)| {
                 assert!(dx * dx + dy * dy <= CAST_RANGE * CAST_RANGE);
                 let colors = dressed(c.2).dye(Slot::Rod);
-                LineView { bobber: (c.0 + dx, c.1 + dy), colors, biting: false, age: 30.0 }
+                // Something else on every line.
+                let hooked = name.starts_with("pull").then(|| {
+                    let (rarity, shadow) = if dx < 0 { (4, 20) } else if dx < 40 { (0, 7) } else { (2, 14) };
+                    FishView { rarity, shadow, age: 2.3, pulled: false, hits: 0 }
+                });
+                LineView { bobber: (c.0 + dx, c.1 + dy), colors, calls: false, fish: hooked, age: 30.0 }
             }),
         })
         .collect();
     // The night of a nearly full moon; without the whale unless asked for.
-    let now_ms = 1_795_400_000_000 / 540_000 * 540_000 + if name.starts_with("whale") { 62_000 } else { 300_000 };
+    let whale = name.starts_with("whale").then(|| whale_near(centre));
+    let now_ms = whale.unwrap_or(1_795_400_000_000 / whale::EVERY_MS * whale::EVERY_MS + 300_000);
     let me = cast.first().map(|c| (c.0, c.1));
-    let whale = Scene::whale_at(now_ms).map(|w| (w.0, w.1 + 50));
-    let centre = whale.unwrap_or(centre);
+    let answers = match cast.first().and_then(|c| Some((c, c.5?))).filter(|_| name.starts_with("whale_answers")) {
+        Some((c, (dx, dy))) => vec![AnswerView { to: (c.0 + dx, c.1 + dy), rarity: 3, age: 0.9 }],
+        None => Vec::new(),
+    };
+    let strays = if name.starts_with("strays") { strays(centre) } else { Vec::new() };
     let corner = scene.corner((centre.0 as f32, centre.1 as f32));
-    let view = View { corner: (corner.0 as i32, corner.1 as i32), clock: 41_300, now_ms, minute: hour * 60.0, rain, me, mark: None, deeds: Vec::new(), holds: Vec::new() };
+    let view = View { corner: (corner.0 as i32, corner.1 as i32), clock: 41_300, now_ms, minute: hour * 60.0, rain, me, mark: None, deeds: Vec::new(), holds: Vec::new(), strays, answers, doors: doors(scene, cast), bell: Some(1_480), trader: None };
     scene.render(&view, &pups, toys);
     save(&scene.frame, 3, name);
+}
+
+/// Whoever sits between the tables of the tea house has a cup.
+fn tea(c: &Cast) -> Option<pup_client::art_decor::Cup> {
+    use pup_shared::map::Prop;
+    let map = pup_shared::map::Map::lake();
+    let near = |o: &pup_shared::map::Object| o.kind == Prop::TeaTable && (o.x - c.0).abs() < 70 && (o.y - c.1).abs() < 40;
+    (c.4 && c.5.is_none() && map.objects.iter().any(near))
+        .then(|| pup_client::art_decor::Cup { dir: c.3, arm: art_pup::arm(&dressed(c.2)), sips: c.0 % 3 == 0 })
+}
+
+/// The doors before which somebody stands.
+fn doors(scene: &Scene, cast: &[Cast]) -> Vec<pup_client::scene::DoorView> {
+    use pup_client::art_decor::{DOORS, door_of};
+    let all = scene.place.map.objects.iter().filter_map(|o| Some((door_of(o.kind, o.look as usize)?, o)));
+    all.map(|(number, o)| pup_client::scene::DoorView { number, at: (o.x + DOORS[number], o.y), open: 1.0 })
+        .filter(|d| cast.iter().any(|c| (c.0 - d.at.0).abs() < 10 && (4..18).contains(&(c.1 - d.at.1))))
+        .collect()
+}
+
+/// One that has just won, one that swims and one that rests.
+fn strays((x, y): (i32, i32)) -> Vec<StrayView> {
+    let at = |dx: i32, dy: i32| ((x + dx) as f32, (y + dy) as f32);
+    let wake = |from: (f32, f32), (hx, hy): (f32, f32), old: f32| {
+        (0..90).map(|n| n as f32).map(|n| (from.0 - hx * n * 2.0, from.1 - hy * n * 2.0, (hx, hy), old + n / 90.0 * (1.0 - old))).collect()
+    };
+    let stray = |at: (f32, f32), heading, swims, color, rarity, shadow, wake| StrayView { at, heading, swims, color, rarity, shadow, wake };
+    let (won, swims, rests) = (at(40, -96), at(-120, -60), at(110, -40));
+    vec![
+        stray(won, (0.96, -0.28), true, 0xEC7867, 4, 20, wake(won, (0.96, -0.28), 0.0)),
+        stray(swims, (-0.9, 0.43), true, 0x6FB7E8, 3, 14, wake(swims, (-0.9, 0.43), 0.35)),
+        stray(rests, (0.5, 0.86), false, 0xF2C14E, 2, 10, Vec::new()),
+    ]
 }
 
 /// Every prop in every look, on the ground it stands on.
@@ -316,10 +362,13 @@ fn props() {
 }
 
 fn scenes() {
+    use pup_shared::map::{NATURE, PIER_Y};
+    // Places on the warm island are told in its own tiles.
+    let at = |x: i32, y: i32| ((x + NATURE.0) * 16, (y + NATURE.1) * 16);
     let mut scene = Scene::new(480, 270);
     let (sx, sy) = scene.place.map.spawn;
     // The top of the south dock.
-    let dock = (0..sy).step_by(4).find(|&y| y > 480 && scene.place.map.walkable(sx, y)).unwrap();
+    let dock = (0..sy).step_by(4).find(|&y| y > at(0, 30).1 && scene.place.map.walkable(sx, y)).unwrap();
     let pair: [Cast; 4] = [
         (sx - 40, dock + 10, [0, 1, 0, 2, 0], Dir::Up, true, Some((-20, -64))),
         (sx + 8, dock + 8, [2, 9, 2, 0, 1], Dir::Up, true, Some((10, -58))),
@@ -329,9 +378,13 @@ fn scenes() {
     shot(&mut scene, "dock_day.png", (sx, dock + 10), 11.0, 0.0, &pair);
     shot(&mut scene, "dock_dusk.png", (sx, dock + 10), 18.6, 0.0, &pair);
     shot(&mut scene, "dock_night.png", (sx, dock + 10), 23.0, 0.0, &pair);
+    shot(&mut scene, "pull_day.png", (sx, dock + 10), 11.0, 0.0, &pair);
+    shot(&mut scene, "pull_night.png", (sx, dock + 10), 23.0, 0.0, &pair);
+    shot(&mut scene, "strays_day.png", (sx, dock + 10), 11.0, 0.0, &pair[1..]);
+    shot(&mut scene, "strays_night.png", (sx, dock + 10), 23.0, 0.0, &pair[1..]);
     shot(&mut scene, "dock_rain.png", (sx, dock + 10), 13.0, 1.0, &pair);
 
-    let camp = (63 * 16 + 8, 62 * 16);
+    let camp = (at(63, 62).0 + 8, at(63, 62).1);
     let circle: [Cast; 4] = [
         (camp.0 - 34, camp.1 - 2, [3, 3, 7, 0, 0], Dir::Right, true, None),
         (camp.0 + 34, camp.1 - 2, [6, 0, 3, 0, 0], Dir::Left, true, None),
@@ -363,26 +416,66 @@ fn scenes() {
     shot_with(&mut scene, "toys_night.png", middle, 21.6, 0.0, &players, &out);
 
     // The far end of the boardwalk.
-    let west = (0..500).rev().find(|&x| scene.place.map.walkable(x, 34 * 16 + 14)).unwrap();
+    let west = (0..500).rev().find(|&x| scene.place.map.walkable(x, PIER_Y * 16 + 14)).unwrap();
     let reeds: [Cast; 2] = [
-        (west - 8, 34 * 16 + 12, [7, 0, 0, 2, 1], Dir::Up, true, Some((44, -40))),
-        (west - 46, 35 * 16 + 12, [8, 12, 0, 0, 2], Dir::Down, true, Some((6, 44))),
+        (west - 8, PIER_Y * 16 + 12, [7, 0, 0, 2, 1], Dir::Up, true, Some((44, -40))),
+        (west - 46, PIER_Y * 16 + 28, [8, 12, 0, 0, 2], Dir::Down, true, Some((6, 44))),
     ];
-    shot(&mut scene, "reeds_dawn.png", (west - 10, 35 * 16), 6.3, 0.0, &reeds);
-    shot(&mut scene, "beams_morning.png", (34 * 16, 35 * 16), 7.5, 0.0, &[]);
-    shot(&mut scene, "sleeper_day.png", (28 * 16 + 30, 58 * 16), 15.5, 0.0, &[]);
-    shot(&mut scene, "sleeper_night.png", (28 * 16 + 30, 58 * 16), 22.0, 0.0, &[]);
+    shot(&mut scene, "reeds_dawn.png", (west - 10, PIER_Y * 16 + 16), 6.3, 0.0, &reeds);
+    shot(&mut scene, "beams_morning.png", at(34, 35), 7.5, 0.0, &[]);
+    let sleeper = (at(28, 58).0 + 30, at(28, 58).1);
+    shot(&mut scene, "sleeper_day.png", sleeper, 15.5, 0.0, &[]);
+    shot(&mut scene, "sleeper_night.png", sleeper, 22.0, 0.0, &[]);
     let visitor = |x: i32, y: i32| [(x, y, [3, 2, 7, 3, 0], Dir::Up, false, None)];
-    shot(&mut scene, "moontree_day.png", (62 * 16, 27 * 16), 10.0, 0.0, &visitor(62 * 16, 30 * 16));
-    shot(&mut scene, "moontree_night.png", (62 * 16, 27 * 16), 23.0, 0.0, &visitor(62 * 16, 30 * 16));
-    shot(&mut scene, "ribs_day.png", (84 * 16, 40 * 16), 12.0, 0.0, &visitor(85 * 16, 43 * 16));
-    shot(&mut scene, "door_night.png", (42 * 16, 11 * 16), 21.5, 0.0, &visitor(36 * 16, 12 * 16));
-    shot(&mut scene, "stairs_day.png", (60 * 16, 10 * 16), 13.0, 0.0, &visitor(64 * 16, 11 * 16));
-    shot(&mut scene, "whale_dusk.png", (46 * 16, 36 * 16), 18.4, 0.0, &[]);
-    shot(&mut scene, "edge_day.png", (44 * 16, 67 * 16), 14.0, 0.0, &visitor(41 * 16, 68 * 16 + 4));
-    shot(&mut scene, "watchers_dusk.png", (73 * 16, 50 * 16), 18.0, 0.0, &visitor(74 * 16, 51 * 16));
-    shot(&mut scene, "hollow_day.png", (13 * 16, 45 * 16), 10.0, 0.0, &visitor(15 * 16, 48 * 16));
-    shot(&mut scene, "gate_day.png", (48 * 16, 58 * 16), 12.0, 0.0, &visitor(48 * 16, 61 * 16));
+    shot(&mut scene, "moontree_day.png", (72 * 16, 23 * 16), 10.0, 0.0, &visitor(73 * 16, 26 * 16));
+    shot(&mut scene, "moontree_night.png", (72 * 16, 23 * 16), 23.0, 0.0, &visitor(73 * 16, 26 * 16));
+    shot(&mut scene, "ribs_day.png", (90 * 16, 28 * 16), 12.0, 0.0, &visitor(91 * 16, 31 * 16));
+    shot(&mut scene, "door_night.png", (56 * 16, 10 * 16), 21.5, 0.0, &visitor(52 * 16, 11 * 16));
+    shot(&mut scene, "stairs_day.png", (75 * 16, 10 * 16), 13.0, 0.0, &visitor(77 * 16, 11 * 16));
+    let edge = at(41, 68);
+    shot(&mut scene, "edge_day.png", at(44, 66), 14.0, 0.0, &visitor(edge.0, edge.1 + 4));
+    shot(&mut scene, "watchers_dusk.png", (79 * 16, 36 * 16), 18.0, 0.0, &visitor(80 * 16, 37 * 16));
+    let hollow = at(15, 48);
+    shot(&mut scene, "hollow_day.png", at(13, 45), 10.0, 0.0, &visitor(hollow.0, hollow.1));
+    let gate = at(48, 61);
+    shot(&mut scene, "gate_day.png", at(48, 58), 12.0, 0.0, &visitor(gate.0, gate.1));
+    shot(&mut scene, "square_day.png", (112 * 16, 76 * 16), 12.0, 0.0, &visitor(112 * 16, 77 * 16));
+}
+
+/// When the pool of the whale lies in the water that it visits next to a place.
+fn whale_near((x, y): (i32, i32)) -> u64 {
+    let (x, y) = whale::waters().into_iter().min_by_key(|at| (at.0 - x).pow(2) + (at.1 - y).pow(2)).unwrap();
+    (1_795_400_000_000u64..).step_by(50).find(|now| whale::at(*now).is_some_and(|w| w.pool().0 == x && w.depth(x, y) > 0.9)).unwrap()
+}
+
+/// The whale and its pool over the lake of every island at every hour, on screens
+/// of three sizes.
+fn whales() {
+    for (size, w, h) in [("", 560, 320), ("_flat", 506, 234), ("_phone", 146, 316)] {
+        let mut scene = Scene::new(w, h);
+        for (realm, name) in REALMS.into_iter().zip(["nature", "magic", "harbour"]) {
+            // Pups that fish where the whale comes closest to the shore.
+            let map = &scene.place.map;
+            let waters = whale::waters().into_iter().filter(|at| map.realm(at.0, at.1) == realm);
+            let stands: Vec<(i32, i32)> = (0..map.w * map.h).map(|i| (i % map.w * TILE + 8, i / map.w * TILE + 12)).filter(|at| map.walkable(at.0, at.1)).collect();
+            let far = |a: (i32, i32), b: (i32, i32)| (a.0 - b.0).pow(2) + (a.1 - b.1 - 40).pow(2);
+            let (_, me, to) = waters.flat_map(|to| stands.iter().map(move |at| (far(*at, to), *at, to))).min().unwrap();
+            let mut pups = stands.clone();
+            pups.sort_by_key(|at| (at.0 - me.0).pow(2) + (at.1 - me.1).pow(2));
+            pups.retain(|at| *at == me || (at.0 - me.0).abs() >= 24 && map.cast_zone(*at, (at.0 - me.0 + to.0, to.1)).is_some());
+            let cast: Vec<Cast> = pups[..3.min(pups.len())].iter().zip([[2, 9, 2, 0, 1], [0, 1, 0, 2, 0], [5, 0, 0, 3, 2]]).map(|(at, look)| {
+                let line = (to.0 - me.0, to.1 - at.1);
+                (at.0, at.1, look, if line.1 < 0 { Dir::Up } else { Dir::Down }, true, Some(line))
+            }).collect();
+            let centre = ((me.0 + to.0) / 2, (me.1 + to.1) / 2 - 24);
+            for (time, hour) in [("dawn", 5.3), ("day", 11.0), ("sunset", 17.6), ("dusk", 18.8), ("night", 23.5)] {
+                if size.is_empty() || ["day", "night"].contains(&time) {
+                    shot(&mut scene, &format!("whale_{name}_{time}{size}.png"), centre, hour, 0.0, &cast);
+                }
+            }
+            shot(&mut scene, &format!("whale_answers_{name}{size}.png"), centre, 11.0, 0.0, &cast);
+        }
+    }
 }
 
 /// The cage and the leash around pups that look every way.
@@ -430,8 +523,108 @@ fn deed_sheet() {
     save(&sheet, 3, "deeds.png");
 }
 
+/// Every part of the sleeper that moves, one after the other.
+fn sleeper_sheet() {
+    use pup_client::art_sleeper::{self, Pose};
+    let asleep = Pose::default();
+    let eye = |lid: u8, gaze: u8| Pose { lid, gaze, ..asleep };
+    let poses = [
+        asleep,
+        Pose { ears: [1, 0], ..asleep },
+        Pose { ears: [2, 3], paw: 1, ..asleep },
+        Pose { ears: [1, 2], paw: 2, ..asleep },
+        eye(1, 1), eye(2, 1), eye(3, 0), eye(3, 1), eye(3, 2),
+    ];
+    let (w, h) = (176, 112);
+    let mut sheet = filled(3 * w, 3 * h, 0xD67E86);
+    for (n, pose) in poses.into_iter().enumerate() {
+        sheet.draw(&art_sleeper::draw(pose).art, n as i32 % 3 * w + 2, n as i32 / 3 * h + 1, false);
+    }
+    save(&sheet, 3, "sleeper.png");
+}
+
+/// Pups at the ears, at moments of the day and on windows of all shapes.
+fn sleeper_scenes() {
+    use pup_client::art_pup::{Act, Arm};
+    use pup_client::art_sleeper::Pose;
+    use pup_client::scene::sleeper::NapView;
+    use pup_shared::sleeper;
+    let thumps = vec![(140, 8), (700, 7), (1260, 6), (1820, 5), (2380, 4), (2940, 3)];
+    let scratched = || NapView { shape: Pose { ears: [2, 0], paw: 1, ..Pose::default() }, thumps: thumps.clone(), ..NapView::default() };
+    let both = || NapView { shape: Pose { ears: [1, 2], paw: 2, ..Pose::default() }, thumps: thumps.clone(), ..NapView::default() };
+    let looks = |gaze: u8| NapView { shape: Pose { ears: [1, 1], lid: 3, gaze, ..Pose::default() }, awake: true, ..NapView::default() };
+    let glad = || NapView { glad: Some(2300), ..NapView::default() };
+    let (wide, phone, upright) = ((560, 320), (506, 234), (146, 316));
+    let shots: [(&str, (i32, i32), f32, usize, NapView); 12] = [
+        ("ear_one_day.png", wide, 14.0, 1, scratched()),
+        ("ear_two_day.png", phone, 11.0, 2, both()),
+        ("ear_eye_day.png", phone, 11.0, 2, looks(1)),
+        ("ear_eye_evening.png", wide, 18.9, 2, looks(0)),
+        ("ear_eye_night.png", wide, 23.0, 2, looks(2)),
+        ("ear_eye_phone_night.png", phone, 23.0, 2, looks(1)),
+        ("ear_one_upright.png", upright, 14.0, 1, scratched()),
+        ("ear_eye_upright_evening.png", upright, 18.9, 2, looks(0)),
+        ("ear_eye_upright_night.png", upright, 23.0, 2, looks(2)),
+        ("ear_close_day.png", (230, 130), 11.0, 2, both()),
+        ("ear_close_night.png", (230, 130), 22.0, 2, looks(0)),
+        ("ear_glad.png", phone, 16.0, 2, glad()),
+    ];
+    for (name, (w, h), hour, count, nap) in shots {
+        let mut scene = Scene::new(w, h);
+        let at = sleeper::on(&scene.place.map).unwrap();
+        let act = |up: bool| Frame::Act(Act { arm: Arm::Scratch(up && !nap.awake), blush: true, ..Act::default() });
+        let looks = [[2, 3, 2, 3, 1], [9, 5, 7, 0, 2]].map(dressed);
+        let art = [(Dir::Right, true), (Dir::Left, false)].map(|(dir, up)| (dir, act(up)));
+        let art: Vec<Canvas> = looks.iter().zip(art).map(|(look, (dir, act))| art_pup::draw(look, dir, act, true)).collect();
+        let pups: Vec<PupView> = art
+            .iter()
+            .take(count)
+            .enumerate()
+            .map(|(ear, art)| {
+                let (x, y) = sleeper::spot(at, ear);
+                PupView {
+                    x, y, front: at.1 + 1, lift: 0, asks: None, caged: false, art, sitting: false, emote: None,
+                    prize: None, exhaling: false, between: None, fled: None, line: None, cup: None,
+                }
+            })
+            .collect();
+        scene.nap = nap;
+        let (x, y) = sleeper::spot(at, count - 1);
+        // The camera looks at the whole head, as in the game.
+        let head = at.0 + (sleeper::EARS[0].0 + sleeper::EARS[1].0) / 2;
+        let corner = scene.corner((head as f32, y as f32 - 30.0));
+        let view = View {
+            corner: (corner.0 as i32, corner.1 as i32),
+            clock: 41_300,
+            now_ms: 1_795_400_300_000,
+            minute: hour * 60.0,
+            rain: 0.0,
+            me: Some((x, y)),
+            mark: None,
+            deeds: Vec::new(),
+            holds: Vec::new(),
+            strays: Vec::new(),
+            answers: Vec::new(),
+            doors: Vec::new(),
+            bell: None,
+            trader: None,
+        };
+        scene.render(&view, &pups, &[]);
+        save(&scene.frame, match w { 146 => 4, 230 => 6, _ => 3 }, name);
+    }
+}
+
+/// The fish by the dock, each a little further in its leap.
+fn leaps() {
+    let mut scene = Scene::new(230, 130);
+    scene.nap.thumps = (0..6).map(|n| (230 + n * 110, 2 * n)).collect();
+    let middle = scene.place.waters[0];
+    shot(&mut scene, "ear_fish.png", middle, 11.0, 0.0, &[]);
+}
+
 fn whole_map() {
-    let mut scene = Scene::new(1536, 1152);
+    let (w, h) = (pup_client::ground::WORLD_W, pup_client::ground::WORLD_H);
+    let mut scene = Scene::new(w, h);
     let view = View {
         corner: (0, 0),
         clock: 41_300,
@@ -442,9 +635,254 @@ fn whole_map() {
         mark: None,
         deeds: Vec::new(),
         holds: Vec::new(),
+        strays: Vec::new(),
+        answers: Vec::new(),
+        doors: Vec::new(),
+        bell: None, trader: None,
     };
     scene.render(&view, &[], &[]);
     save(&scene.frame, 1, "map.png");
+}
+
+/// Every bridge close up, by day and at night, with pups on it.
+fn bridges() {
+    let mut scene = Scene::new(560, 320);
+    let all = scene.place.map.bridges.clone();
+    for (b, name) in all.iter().zip(["magic", "third", "round"]) {
+        let at = |t: f32, side: f32| {
+            let (x, y) = b.point(t, side);
+            (x as i32, y as i32)
+        };
+        let across = (b.to.0 - b.from.0).abs() > (b.to.1 - b.from.1).abs();
+        let seat = if across { -14.0 } else { 19.0 };
+        let (one, two) = (at(0.5 - 12.0 / b.long(), seat), at(0.5 + 12.0 / b.long(), seat));
+        let (three, four) = (at(0.2, -7.0), at(0.24, 9.0));
+        let (away, back) = if across { (Dir::Right, Dir::Left) } else { (Dir::Up, Dir::Down) };
+        let cast: [Cast; 4] = [
+            (one.0, one.1 + 2, [0, 1, 0, 2, 0], if across { Dir::Up } else { Dir::Right }, true, None),
+            (two.0, two.1 + 2, [5, 0, 3, 0, 0], if across { Dir::Up } else { Dir::Right }, true, None),
+            (three.0, three.1, [12, 8, 0, 0, 0], away, false, None),
+            (four.0, four.1, [3, 0, 7, 3, 0], back, false, None),
+        ];
+        for (x, y) in cast.iter().map(|c| (c.0, c.1)) {
+            assert!(scene.place.map.walkable(x, y), "nobody can be at {x} {y} on the bridge {name}");
+        }
+        let middle = at(0.5, 0.0);
+        shot(&mut scene, &format!("bridge_{name}_day.png"), middle, 12.0, 0.0, &cast);
+        shot(&mut scene, &format!("bridge_{name}_night.png"), middle, 21.8, 0.0, &cast);
+    }
+}
+
+/// The lower edges of the three islands at the game's zoom.
+fn depth() {
+    let mut scene = Scene::new(560, 320);
+    for (name, x, y) in [("nature", 41, 112), ("magic", 64, 46), ("third", 113, 98), ("shops", 112, 74), ("water", 113, 86), ("nature-west", 20, 102), ("magic-east", 84, 47), ("magic-shore", 66, 36), ("magic-side", 95, 28), ("third-side", 126, 86), ("nature-bays", 9, 80)] {
+        shot(&mut scene, &format!("depth-{name}.png"), (x * 16, y * 16), 12.0, 0.0, &[]);
+    }
+    shot(&mut scene, "depth-night.png", (113 * 16, 92 * 16), 22.0, 0.0, &[]);
+}
+
+
+/// The houses of the harbour side by side with somebody in front of each, as
+/// large as they are drawn and nothing else around them.
+fn shops() {
+    use pup_client::art_props::{draw, looks};
+    use pup_shared::map::Prop;
+    let mut all: Vec<_> = (0..looks(Prop::Shop)).map(|n| (Prop::Shop, n)).collect();
+    all.insert(2, (Prop::BellTower, 0));
+    let (cell, tall) = (136, 178);
+    let mut sheet = filled(cell * 3, tall * 2, 0x73866C);
+    for (n, (kind, look)) in all.iter().enumerate() {
+        let it = draw(*kind, *look);
+        let (x, y) = (n as i32 % 3 * cell + cell / 2, n as i32 / 3 * tall + tall - 20);
+        sheet.rect(x - cell / 2, y - 8, cell, 28, 0xBDABA2);
+        sheet.draw(&it.art, x - it.foot.0, y - it.foot.1, false);
+        let moving = pup_client::art_decor::Moving { foot: (x, y), flip: false, clock: 41_300, fish: None };
+        pup_client::art_decor::draw_moving(&mut sheet, *kind, *look, &moving);
+        let pup = art_pup::draw(&dressed([n as u8 * 2 + 1, 0, 0, 0, 0]), Dir::Up, Frame::Stand, false);
+        sheet.draw(&pup, x - 4 - art_pup::FEET.0, y + 15 - art_pup::FEET.1, false);
+    }
+    save(&sheet, 4, "shops.png");
+}
+
+/// The lake of the harbour: the boats at the quay, its shores and its heart,
+/// by day, in the evening and at night.
+fn lake_scenes() {
+    use pup_shared::map::{TILE, third};
+    let at = |x: f32, y: f32| (((x + third::ISLAND.at.0 as f32) * TILE as f32) as i32, ((y + third::ISLAND.at.1 as f32) * TILE as f32) as i32);
+    let pup = |x: f32, y: f32, look: [u8; 5], dir: Dir, sits: bool, line: Option<(i32, i32)>| -> Cast {
+        let (x, y) = at(x, y);
+        (x, y, look, dir, sits, line)
+    };
+    let cast = [
+        pup(20.7, 26.5, [0, 1, 0, 2, 0], Dir::Left, false, None),
+        pup(18.4, 31.0, [5, 0, 3, 0, 0], Dir::Right, false, None),
+        pup(28.0, 23.7, [9, 2, 0, 0, 1], Dir::Down, true, Some((6, 36))),
+        pup(48.9, 33.8, [8, 12, 0, 0, 2], Dir::Left, true, Some((-70, 10))),
+        pup(49.0, 35.4, [3, 0, 7, 0, 0], Dir::Left, true, None),
+        pup(22.9, 55.8, [6, 0, 0, 0, 0], Dir::Up, true, None),
+        pup(25.4, 55.2, [10, 11, 0, 0, 0], Dir::Left, false, None),
+        pup(54.6, 48.9, [12, 8, 0, 0, 0], Dir::Left, false, None),
+        pup(12.0, 44.0, [2, 0, 4, 0, 0], Dir::Down, false, None),
+    ];
+    let mut scene = Scene::new(560, 320);
+    for c in &cast {
+        assert!(scene.place.map.walkable(c.0, c.1), "nobody can be at {} {}", c.0, c.1);
+    }
+    let places = [
+        ("quay", (24.0, 28.0)), ("heart", (32.6, 41.6)), ("beach", (26.0, 52.0)), ("cape", (48.0, 48.0)),
+        ("jetty", (50.0, 32.0)), ("willows", (16.0, 44.0)), ("falls", (43.0, 60.0)),
+    ];
+    for (name, (x, y)) in places {
+        for (when, hour) in [("day", 12.0), ("evening", 18.4), ("night", 22.5)] {
+            shot(&mut scene, &format!("lake-{name}-{when}.png"), at(x, y), hour, 0.0, &cast);
+        }
+    }
+}
+
+/// The boatkeeper in all his poses beside pups, and what stands at the lake.
+fn lake_sheet() {
+    use pup_client::art_keeper::{self, POSES};
+    use pup_client::art_props::{draw, looks};
+    use pup_shared::map::Prop;
+    let (w, h) = (62, 64);
+    let mut sheet = filled(w * 4 + 70, h * 2, 0xC8A487);
+    for (n, pose) in POSES.iter().enumerate() {
+        sheet.draw(&art_keeper::draw(*pose), n as i32 % 4 * w, n as i32 / 4 * h + 4, false);
+    }
+    for (n, dir) in [Dir::Down, Dir::Left, Dir::Down].iter().enumerate() {
+        let pup = art_pup::draw(&dressed([n as u8 * 4, n as u8, 0, 0, 0]), *dir, Frame::Stand, false);
+        let (x, y) = if n < 2 { (w * 4 + 14 + n as i32 * 28, h - 4) } else { (w * 3 + 34, h * 2 - 4) };
+        sheet.draw(&pup, x - art_pup::FEET.0, y - art_pup::FEET.1, false);
+    }
+    save(&sheet, 6, "keeper.png");
+    let mut sheet = filled(300, 130, 0x688575);
+    sheet.rect(190, 0, 110, 130, 0x204A62);
+    let pup = art_pup::draw(&dressed([3, 2, 0, 0, 0]), Dir::Up, Frame::Stand, false);
+    let mut put = |kind: Prop, look: u8, x: i32, y: i32| {
+        let it = draw(kind, look as usize);
+        sheet.draw(&it.art, x - it.foot.0, y - it.foot.1, false);
+    };
+    put(Prop::Boathouse, 0, 54, 118);
+    put(Prop::Boatkeeper, 0, 100, 119);
+    put(Prop::Lighthouse, 0, 152, 120);
+    (0..looks(Prop::WaterLight) as u8).for_each(|n| put(Prop::WaterLight, n, 214 + n as i32 * 30, 60));
+    put(Prop::Rowboat, 0, 240, 110);
+    sheet.draw(&pup, 122 - art_pup::FEET.0, 122 - art_pup::FEET.1, false);
+    save(&sheet, 5, "lake-things.png");
+}
+
+/// Pups that hold a cup, and below them the same ones while they take a sip.
+fn cups() {
+    use pup_client::art_decor::{Cup, draw_cup};
+    let mut sheet = filled(6 * 44, 2 * 56, 0xC98A62);
+    for n in 0..12 {
+        let look = dressed([n as u8 % 6 * 3, 0, n as u8 % 6, 0, 0]);
+        let dir = [Dir::Right, Dir::Left, Dir::Down][n as usize % 3];
+        let (x, y) = (n % 6 * 44 + 22, n / 6 * 56 + 50);
+        sheet.draw(&art_pup::draw(&look, dir, Frame::Sit, false), x - art_pup::FEET.0, y - art_pup::FEET.1, false);
+        draw_cup(&mut sheet, (x, y), &Cup { dir, arm: art_pup::arm(&look), sips: n > 5 }, 1_300 + n as u32 * 370);
+    }
+    save(&sheet, 7, "cups.png");
+}
+
+/// The harbour with pups that stroll, look at shops, drink tea and fish.
+fn harbour() {
+    use pup_shared::map::third;
+    let at = |x: f32, y: f32| {
+        let tile = |v: f32, by: i32| (v * TILE as f32) as i32 + by * TILE;
+        (tile(x, third::ISLAND.at.0), tile(y, third::ISLAND.at.1))
+    };
+    let pup = |x: f32, y: f32, look: [u8; 5], dir: Dir, sits: bool, line: Option<(i32, i32)>| -> Cast {
+        let (x, y) = at(x, y);
+        (x, y, look, dir, sits, line)
+    };
+    let strolling = [
+        pup(23.6, 19.0, [0, 1, 0, 2, 0], Dir::Right, false, None),
+        pup(25.2, 19.4, [5, 0, 3, 0, 0], Dir::Left, false, None),
+    ];
+    // At the window of the tailor, before the toys and at the rods, and one on
+    // the quay with a line in the water.
+    let mut square = strolling.to_vec();
+    square.extend([
+        pup(17.9, 14.65, [3, 0, 0, 3, 0], Dir::Up, false, None),
+        pup(34.8, 14.75, [12, 0, 7, 0, 0], Dir::Up, false, None),
+        pup(10.0, 21.25, [7, 0, 0, 2, 0], Dir::Up, false, None),
+        pup(27.9, 23.7, [9, 2, 0, 0, 1], Dir::Down, true, Some((6, 26))),
+    ]);
+    // At the end of the jetty, at the tea and before the house with the garden.
+    let mut water = strolling.to_vec();
+    water.extend([
+        pup(24.6, 27.7, [8, 12, 0, 0, 2], Dir::Left, true, Some((-44, 30))),
+        pup(33.9, 28.32, [6, 0, 0, 0, 0], Dir::Right, true, None),
+        pup(36.9, 28.32, [10, 11, 0, 0, 0], Dir::Left, true, None),
+        pup(9.9, 32.2, [4, 0, 2, 0, 0], Dir::Up, false, None),
+    ]);
+    let mut scene = Scene::new(560, 320);
+    for c in square.iter().chain(&water) {
+        assert!(scene.place.map.walkable(c.0, c.1), "nobody can be at {} {}", c.0, c.1);
+    }
+    let (north, south) = (at(25.0, 15.7), at(24.6, 26.2));
+    shot(&mut scene, "scene-day.png", north, 12.0, 0.0, &square);
+    shot(&mut scene, "scene-evening.png", south, 18.4, 0.0, &water);
+    shot(&mut scene, "scene-water-day.png", south, 12.0, 0.0, &water);
+    shot(&mut scene, "scene-square-evening.png", north, 18.4, 0.0, &square);
+    shot(&mut scene, "scene-night.png", south, 22.0, 0.0, &water);
+}
+
+/// Three boats far out on the harbour lake, at one hour.
+fn boats_at(scene: &mut Scene, hour: f32) -> Canvas {
+    use pup_client::art_boat::RESTS;
+    use pup_client::scene::{BoatView, boats};
+    use pup_shared::boat::{AHEAD, looks, seat};
+    let (cx, cy) = ((87 + 33) * 16, (58 + 42) * 16 + 4);
+    // Where, heading, oars, and who: with a line out or not.
+    let fleet = [(-62, -34, 1u8, 6u8, vec![(3usize, None), (8, None)]), (48, 24, 4, RESTS, vec![(0, Some((-52, 34))), (12, Some((-30, -44)))]), (100, -28, 6, 2, vec![(5, None)])];
+    let all = presets();
+    let arts: Vec<Vec<Canvas>> = fleet.iter().map(|b| b.4.iter().map(|who| art_pup::draw(&all[who.0].1, looks(b.2), Frame::Sit, false)).collect()).collect();
+    let (mut pups, mut views) = (Vec::new(), Vec::new());
+    for (b, arts) in fleet.iter().zip(&arts) {
+        let (at, bob) = ((cx + b.0, cy + b.1), boats::bob(41_300, cx + b.0));
+        let first = pups.len();
+        for (n, (who, art)) in b.4.iter().zip(arts).enumerate() {
+            let (dx, dy) = seat(b.2, n == 1, b.4.len() == 1);
+            let (x, y) = (at.0 + dx, at.1 + dy);
+            let line = who.1.map(|(dx, dy): (i32, i32)| LineView { bobber: (x + dx, y + dy), colors: all[who.0].1.dye(Slot::Rod), calls: false, fish: None, age: 30.0 });
+            pups.push(PupView { x, y, front: y, lift: boats::seat(bob), asks: None, caged: false, art, sitting: true, emote: None, prize: None, exhaling: false, between: None, fled: None, line, cup: None });
+        }
+        let (ax, ay) = AHEAD[b.2 as usize];
+        let wake = (0..if b.3 == RESTS { 0 } else { 31 }).rev().map(|n| n as f32).map(|n| (at.0 as f32 - ax * (17.0 + n * 3.5), at.1 as f32 - ay * (11.0 + n * 3.5), (ax, ay), n / 31.0)).collect();
+        views.push(BoatView { at, heading: b.2, stroke: b.3, sitters: (first..pups.len()).collect(), between: None, bob, wake });
+    }
+    scene.boats = views;
+    let corner = scene.corner((cx as f32, cy as f32));
+    let view = View { corner: (corner.0 as i32, corner.1 as i32), clock: 41_300, now_ms: 1_795_400_300_000, minute: hour * 60.0, rain: 0.0, me: None, mark: None, deeds: Vec::new(), holds: Vec::new(), strays: Vec::new(), answers: Vec::new(), doors: Vec::new(), bell: None, trader: None };
+    scene.render(&view, &pups, &[]);
+    scene.frame.clone()
+}
+
+/// The boats by day and in the evening, and from all sides: with one pup, with
+/// two, and the oars of one stroke.
+fn boat_sheet() {
+    use pup_client::art_boat::{self, RESTS, STROKE, Sitter};
+    use pup_shared::boat::{looks, seat};
+    let (w, h, top) = (74, 74, 190);
+    let mut sheet = filled(8 * w, top + 3 * h, 0x2F6A80);
+    let mut scene = Scene::new(8 * w / 2, top);
+    for (n, hour) in [12.5, 21.0].into_iter().enumerate() {
+        sheet.draw(&boats_at(&mut scene, hour), n as i32 * 4 * w, 0, false);
+    }
+    let pups = presets();
+    for (row, heading) in (0..3).flat_map(|row| (0..8).map(move |n| (row, n))) {
+        let middle = (heading * w + w / 2, top + row * h + 50);
+        let stroke = if row == 2 { heading as u8 % STROKE } else { RESTS };
+        let way = if row == 2 { 0 } else { heading as u8 };
+        let art = |n: usize| art_pup::draw(&pups[(n + heading as usize * 2) % pups.len()].1, looks(way), Frame::Sit, false);
+        let arts = [art(3), art(8)];
+        let all = (0..if row == 0 { 1 } else { 2 }).map(|n| Sitter { art: &arts[n], at: seat(way, n == 1, row == 0) });
+        art_boat::draw(&mut sheet, middle, &art_boat::halves(way, stroke), &mut all.collect::<Vec<_>>());
+    }
+    save(&sheet, 3, "boat.png");
 }
 
 fn main() {
@@ -456,7 +894,21 @@ fn main() {
             "scenes" => scenes(),
             "deeds" => deed_sheet(),
             "holds" => holds(),
+            "whales" => whales(),
+            "sleeper" => {
+                sleeper_sheet();
+                sleeper_scenes();
+                leaps();
+            }
             "map" => whole_map(),
+            "bridges" => bridges(),
+            "depth" => depth(),
+            "shops" => shops(),
+            "cups" => cups(),
+            "harbour" => harbour(),
+            "boats" => boat_sheet(),
+            "lake" => lake_sheet(),
+            "lakes" => lake_scenes(),
             "toys" => toy_sheet(),
             "props" => props(),
             other => eprintln!("unknown preview: {other}"),

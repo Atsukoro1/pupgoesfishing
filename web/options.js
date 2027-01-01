@@ -9,6 +9,7 @@ import * as sound from "./sound.js";
 const dialog = $("#options");
 /** What to do and with which keys; words stand between them. */
 const KEYS = [
+  ["Menu", "Tab", "or the paw"],
   ["Walk", "W", "A", "S", "D", "or a click"],
   ["Cast and reel in", "Space", "or a click"],
   ["Pull the line in", "R"],
@@ -16,6 +17,7 @@ const KEYS = [
   ["Chat", "Enter"],
   ["Emotes", "1", "to", "8"],
   ["The pup beside you", "E", "or a click"],
+  ["The sleeper's ear", "E", "or a click"],
   ["Answer a pup", "Y", "or", "N"],
   ["Slip out, or let go", "L"],
   ["Pup, book, toys, pups", "C", "B", "T", "P"],
@@ -33,7 +35,7 @@ const BUILDING = [
   ["Copy, take away", "Ctrl", "D", "Del"],
   ["Done", "H"],
 ];
-const isKey = (word) => word.length === 1 || ["Space", "Enter", "Ctrl", "Esc", "Del"].includes(word);
+const isKey = (word) => word.length === 1 || ["Space", "Enter", "Tab", "Ctrl", "Esc", "Del"].includes(word);
 const table = (keys) => el("dl.keys", {}, keys.map(([what, ...how]) => [
   el("dt", {}, what), el("dd", {}, how.map((word) => el(isKey(word) ? "kbd" : "span", {}, word)))]));
 /** The pictures of the voices, in the order of `KINDS` in voice.rs. */

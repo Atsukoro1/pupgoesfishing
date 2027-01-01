@@ -3,12 +3,13 @@
 //! bright things and darker edges of the screen. It all happens in one pass
 //! over the pixels, with everything that can be known before in tables.
 
-use crate::backdrop::{Backdrop, SIDES, Textures, tex, tones};
+use crate::backdrop::{Backdrop, Textures, tex, tones};
 use crate::canvas::{Canvas, OPAQUE, bayer};
-use crate::ground::{Ground, WORLD_W};
+use crate::ground::Ground;
 use crate::light::around;
 use crate::pairs::{self, Bgr, both, brightness, times, within};
 use crate::scene::{Hour, View};
+use crate::theme::{OWN, SIDES, THIRD, feel, side};
 use wide::bytemuck::cast;
 use wide::{i16x8, i32x4};
 
@@ -50,7 +51,8 @@ pub fn air_at(noise: &Textures, clock: i32, x: i32, y: i32, warm: i32) -> u8 {
     let wide = tex(&noise.clouds, across / 7 + clock / 900, along / 60 + 11);
     let fine = tex(&noise.waves, across / 6 - clock / 700, along / 90 + 60);
     let ray = ((wide * 2 + fine) / 3 + dither / 2 - 122).clamp(0, 48) / 6;
-    let mist = if warm < 170 {
+    let misty = if warm == OWN as i32 { THIRD.air < 0.66 } else { warm < 170 };
+    let mist = if misty {
         let drift = tex(&noise.clouds, (x + clock / 90) / 3, y * 2 - x / 9)
             + tex(&noise.clouds, (x - clock / 160) / 2 + 50, y + 31);
         ((drift / 2 + dither / 2 - 104).max(0) / 8).min(MISTS as i32 - 1)
@@ -76,10 +78,10 @@ struct Tables {
 }
 
 /// A table with `STEPS` entries for every side.
-fn table<const N: usize, const STEPS: usize>(entry: impl Fn(f32, usize) -> (Rgb, Rgb)) -> Box<[Change; N]> {
+fn table<const N: usize, const STEPS: usize>(entry: impl Fn(usize, usize) -> (Rgb, Rgb)) -> Box<[Change; N]> {
     let mut out = Box::new([[[0; 4]; 2]; N]);
     for (n, out) in out.iter_mut().enumerate() {
-        let (times, plus) = entry((n / STEPS % SIDES) as f32 / (SIDES - 1) as f32, n % STEPS);
+        let (times, plus) = entry(n / STEPS % SIDES, n % STEPS);
         *out = [times.map(|t| t * 256.0), plus].map(|[r, g, b]| [b.round() as i16, g.round() as i16, r.round() as i16, 0]);
     }
     out
@@ -87,7 +89,7 @@ fn table<const N: usize, const STEPS: usize>(entry: impl Fn(f32, usize) -> (Rgb,
 
 impl Tables {
     fn new(view: &View, hour: &Hour) -> Self {
-        let mut air = table::<_, 256>(|side, n| air(side, n, view, hour.dark));
+        let mut air = table::<_, 256>(|side, n| air(feel(side), n, view, hour.dark));
         if !hour.has_lamps() {
             for (part, light) in air.chunks_exact_mut(256).zip(tones(hour)) {
                 for [times, _] in part {
@@ -100,7 +102,7 @@ impl Tables {
             tint: table::<_, 64>(|side, n| tint(side, (n as f32 + 0.4) / 64.0, hour.dark)),
             edge: table::<_, 16>(|side, n| {
                 let share = n as f32 / RIMS * RIM * (0.62 - hour.dark * 0.12);
-                ([1.0 - share; 3], blend(rgb(0x0C1C40), rgb(0x3A1C4C), side).map(|c| c * share))
+                ([1.0 - share; 3], blend(rgb(0x0C1C40), rgb(0x3A1C4C), feel(side)).map(|c| c * share))
             }),
         }
     }
@@ -123,10 +125,13 @@ fn air(side: f32, n: usize, view: &View, dark: f32) -> (Rgb, Rgb) {
     (lit.map(|l| (1.0 - mist) * l), std::array::from_fn(|c| bank[c] * mist * lit[c] + beam[c] * ray * 0.1))
 }
 
-fn tint(side: f32, light: f32, dark: f32) -> (Rgb, Rgb) {
+fn tint(step: usize, light: f32, dark: f32) -> (Rgb, Rgb) {
+    let (side, own) = (feel(step), step == SIDES - 1);
     // The dark half and the bright half are pulled to different colours.
     let low = blend(rgb(0x0B2A4A), blend(rgb(0x5A2B6E), rgb(0x2C1C58), dark), side);
+    let low = if own { blend(rgb(THIRD.low), low, dark) } else { low };
     let high = blend(rgb(0xDDF6FF), blend(rgb(0xFFE3A0), rgb(0xFFC98A), dark), side);
+    let high = if own { blend(rgb(THIRD.high), high, dark) } else { high };
     let shadows = (1.0 - light * 2.0).max(0.0) * part(0.42, 0.3, side);
     let lights = (light * 2.0 - 0.9).clamp(0.0, 1.0) * part(0.34, 0.36, side);
     let share = (shadows + lights) * GRADE;
@@ -260,17 +265,17 @@ impl Mood {
         let from = (158.0 - hour.dark * 70.0) as i32;
         let strength = GLOW * (1.9 - hour.dark * 0.6) * 16.0 / 4.0 / (256 - from) as f32 * 4096.0;
         let tints: [[i32; 3]; SIDES] = std::array::from_fn(|s| {
-            blend([1.25, 0.98, 0.7], [0.58, 0.92, 1.3], s as f32 / (SIDES - 1) as f32).map(|c| (c * strength) as i32)
+            blend([1.25, 0.98, 0.7], [0.58, 0.92, 1.3], feel(s)).map(|c| (c * strength) as i32)
         });
         let day = tones(hour);
         self.glow.clear();
         for cy in 0..ch as i32 {
             let rows = [0, 2].map(|d| ((first.1 + cy) * CELL + d - cam.1).clamp(0, frame.h - 1));
-            let warm = &ground.warm[((rows[0] + cam.1) * WORLD_W) as usize..][..WORLD_W as usize];
+            let warm = &ground.warm[((rows[0] + cam.1) * ground.w) as usize..][..ground.w as usize];
             let rows = rows.map(|y| (y * frame.w) as usize);
             for cx in 0..cw as i32 {
                 let left = (first.0 + cx) * CELL - cam.0;
-                let side = warm[(left + cam.0).clamp(0, WORLD_W - 1) as usize] as usize / (256 / SIDES);
+                let side = side(warm[(left + cam.0).clamp(0, ground.w - 1) as usize] as i32, 0);
                 let mut sum = [0; 3];
                 for row in rows {
                     for x in [left, left + 2] {
@@ -361,7 +366,7 @@ mod tests {
     use crate::scene::Scene;
 
     fn view(corner: (i32, i32), minute: f32) -> View {
-        View { corner, clock: 41_300, now_ms: 1_795_400_300_000, minute, rain: 0.0, me: None, mark: None, deeds: Vec::new(), holds: Vec::new() }
+        View { corner, clock: 41_300, now_ms: 1_795_400_300_000, minute, rain: 0.0, me: None, mark: None, deeds: Vec::new(), holds: Vec::new(), strays: Vec::new(), answers: Vec::new(), doors: Vec::new(), bell: None, trader: None }
     }
 
     #[test]
@@ -373,9 +378,9 @@ mod tests {
                 scene.render(&view(corner, minute), &[], &[]);
                 (corner, scene.frame.px)
             };
-            let (from, before) = picture((580, 780));
+            let (from, before) = picture((564, 1356));
             for step in [(1, 0), (0, 1), (3, 2)] {
-                let (cam, after) = picture((580 + step.0, 780 + step.1));
+                let (cam, after) = picture((564 + step.0, 1356 + step.1));
                 let (dx, dy) = (cam.0 - from.0, cam.1 - from.1);
                 assert_eq!((dx, dy), step);
                 // Not at the edges, which are darker and see other lamps. The
@@ -393,7 +398,7 @@ mod tests {
         for (w, h) in [(1, 1), (7, 5), (64, 33), (147, 317)] {
             for minute in [700.0, 1380.0] {
                 let mut scene = Scene::new(w, h);
-                scene.render(&view((580, 780), minute), &[], &[]);
+                scene.render(&view((564, 1356), minute), &[], &[]);
                 assert!(scene.frame.px.iter().all(|p| p >> 24 == 255));
             }
         }

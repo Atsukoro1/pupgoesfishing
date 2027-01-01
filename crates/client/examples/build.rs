@@ -143,7 +143,7 @@ impl Shown {
         let server_ms = (0..1440).map(|m| day + m * 60_000).find(|ms| minute_of_day(*ms) as u32 == minute).unwrap();
         let mut shown = Shown { app: App::new(w, h, server_ms), now: 0.0 };
         let owned = (0..ITEMS.len() as u8).map(|row| (ISLE_SLOT, row)).collect();
-        shown.hear(&ServerMsg::Welcome { id: 1, code: String::new(), server_ms, raining: false, coins: 0, owned, log: vec![] });
+        shown.hear(&ServerMsg::Welcome { id: 1, code: String::new(), server_ms, raining: false, coins: 0, owned, log: vec![], bynames: vec![] });
         let place = ServerMsg::Place { owner: 9, name: "Rex".into(), title: "Home".into(), build: true, isle: isle.to_bytes() };
         shown.hear(&place);
         let (sx, sy) = isle.spawn();
@@ -153,6 +153,7 @@ impl Shown {
             name: "Rex".into(),
             look: presets()[look].1,
             voice: Voice::of(1),
+            profile: Default::default(),
             motion: Motion { x: x as u16, y: y as u16, dir, pose },
             bobber: None,
         };

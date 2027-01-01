@@ -4,6 +4,7 @@
 use super::Game;
 use pup_shared::map::Map;
 use pup_shared::proto::{Dir, Motion, Pose, ServerMsg};
+use pup_shared::room::of_place;
 use pup_shared::toys::{Act, EMPTY, Outcome, Placed, State, TOY_SLOT};
 
 /// No two toys lie closer together than this.
@@ -108,12 +109,16 @@ impl Game {
     }
 
     pub(super) fn on_put_toy(&mut self, id: u32, kind: u8) {
-        let Some(s) = self.players.get(&id) else { return };
+        // The floor of a shop is for paws.
+        let Some(s) = self.players.get(&id).filter(|s| of_place(s.place).is_none()) else { return };
         let Some(state) = State::new(kind) else { return };
         if !s.owned.contains(&(TOY_SLOT, kind)) {
             return;
         }
         let place = s.place;
+        if self.boat_of(id).is_some() {
+            return self.notice(id, "There is no room for it in a boat.");
+        }
         match spot(self.places.map(place), &self.toys_in(place), id, s.motion, state) {
             Some(toy) => {
                 let at = (toy.x as f32, toy.y as f32);
@@ -133,6 +138,9 @@ impl Game {
     pub(super) fn on_use_toy(&mut self, id: u32, owner: u32, act: Act) {
         let Some(s) = self.players.get(&id) else { return };
         let me = s.motion;
+        if self.boat_of(id).is_some() {
+            return;
+        }
         // Toys in other places are out of reach, whatever the browser says.
         let Some(out) = self.toys.get(&owner).filter(|out| out.place == s.place) else { return };
         let near = out.toy.near((me.x as i32, me.y as i32));

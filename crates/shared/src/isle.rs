@@ -5,7 +5,7 @@
 //! lies in its middle. It only changes through `apply`, in the same order on
 //! the server and in every browser, so all of them always hold the same isle.
 
-use crate::map::{CORAL, H, LARGE, LILAC, MEDIUM, MINT, Prop, SMALL, TILE, Tile, W, hash, noise};
+use crate::map::{CORAL, LARGE, LILAC, MEDIUM, MINT, Prop, SMALL, TILE, Tile, hash, noise};
 
 /// Things for the isle are owned like clothes, in a slot of their own after
 /// the toys, by their row in `ITEMS`.
@@ -317,6 +317,11 @@ pub struct Isle {
     pub things: Vec<Thing>,
     next: u16,
 }
+
+/// The map that isles were made for, in tiles. What is saved counts from its
+/// corner, so it stays as it is even though the lake needs a larger one.
+pub const W: i32 = 96;
+pub const H: i32 = 72;
 
 /// The largest area. Isles are stored with this size from the beginning.
 pub const AREA: (i32, i32) = (48, 36);

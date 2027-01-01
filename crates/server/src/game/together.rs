@@ -4,7 +4,7 @@ use super::{Game, LineState};
 use pup_shared::hold::is_hold;
 use pup_shared::proto::{Dir, Motion, Pose, ServerMsg};
 use pup_shared::toys::State;
-use pup_shared::together::{ASKERS, CAGE, CHANGE_MS, OFFER_MS, PAUSE_MS, in_reach, spot_beside};
+use pup_shared::together::{ASKERS, CAGE, CHANGE_MS, DANCE, OFFER_MS, PAUSE_MS, RIDE, in_reach, spot_beside};
 
 pub(super) struct Offer {
     pub to: u32,
@@ -65,6 +65,9 @@ impl Game {
         if self.caged(id) && spot_beside(from, other, true, |_, _| true) != Some(from) {
             return Some("You cannot get that close from inside the cage.");
         }
+        if let Some(why) = self.cannot_in_boat(id, to, deed == RIDE, is_hold(deed)) {
+            return Some(why);
+        }
         is_hold(deed).then(|| self.cannot_hold(id, to, deed)).flatten()
     }
 
@@ -101,9 +104,12 @@ impl Game {
         if let Some(why) = self.cannot(from, id, deed) {
             return self.notice(from, why);
         }
+        if deed == RIDE {
+            return self.come_along(from, id);
+        }
         // Nobody gets up from a board: they meet over it.
         let seated = self.toys.values().any(|o| matches!(&o.toy.state, State::Table(t) if t.seat_of(from).is_some()));
-        let seated = seated || self.caged(from);
+        let seated = seated || self.caged(from) || self.boat_of(from).is_some();
         let cage = deed == CAGE || self.caged(id);
         let free = |x, y| self.places.map(place).walkable(x, y) && self.leash_lets(from, asker, (x, y));
         let spot = if seated { Some(asker) } else { spot_beside(asker, other, cage, free) };
@@ -127,6 +133,8 @@ impl Game {
         self.tell(place, &ServerMsg::Together { a: from, b: id, deed, at });
         if is_hold(deed) {
             self.begin_hold(id, from, deed);
+        } else if deed == DANCE {
+            self.danced(from, id, place, now);
         }
     }
 

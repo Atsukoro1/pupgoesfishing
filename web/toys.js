@@ -286,10 +286,12 @@ export function addOwned(row) {
 }
 
 /** With a game going on, the first look at the toys leads back to it. */
-export function open() {
+export function open(title = "Toys") {
   const toy = seated();
   if (toy && toy.started && !panel.open) return show(toy.owner);
   if (!shelf) buildShop();
+  $(".sign", shop).textContent = title;
+  shop.setAttribute("aria-label", title);
   looked = out.get(me)?.kind ?? looked;
   shop.showModal();
   // Or the first toy would be pressed by the next Space.
@@ -475,24 +477,18 @@ const typing = () => document.activeElement === say;
 /** Gives the page back what a board took. */
 function leaveRoom() {
   delete document.body.dataset.toy;
-  document.body.classList.remove("nomenu");
 }
 
-/** Fits the toy between the menu and the round buttons, wherever those are. */
+/** Fits the toy into the page, and leaves the corner with the paw free. */
 function settle() {
   const scale = zoom();
   const [w, h] = [innerWidth / scale, innerHeight / scale];
   const box = (node) => {
-    const { left, bottom, width, height } = node.getBoundingClientRect();
-    return { left: left / scale, bottom: bottom / scale, width: width / scale, height: height / scale };
+    const { left, width, height } = node.getBoundingClientRect();
+    return { left: left / scale, width: width / scale, height: height / scale };
   };
   const page = document.body;
   const pass = (name, value) => page.style.setProperty(name, `${value}px`);
-  const menu = box($(".hang.right"));
-  pass("--menu-left", menu.left);
-  pass("--menu-bottom", menu.bottom);
-  pass("--plates-bottom", box($(".hang.left")).bottom);
-  // Last, as the menu decides how wide the sign may be.
   pass("--sign-h", box(sign).height);
 
   const place = placeFor(w, h);
@@ -503,19 +499,16 @@ function settle() {
   page.dataset.toy = place;
 
   const foot = statusLine.parentNode;
-  const [all, grid, below, aside, round] = [panel, board.grid, foot, foot.parentNode, $("#actions .row")].map(box);
-  // Where a board with a decent size does not fit below the menu, the menu has to
-  // wait until the board is folded away.
-  const under = h - menu.bottom - below.height - 4;
-  const tight = place === "sheet" && under < 40 * board.rows;
-  page.classList.toggle("nomenu", tight);
-  // On tablets the menu is a row far above the board.
+  const [all, grid, below, aside] = [panel, board.grid, foot, foot.parentNode].map(box);
+  // The upper part of an upright screen is for the pup, unless the board would
+  // be too small to play on.
+  const under = Math.max(44 * board.rows, h * 0.55 - below.height);
   panel.classList.toggle("wide", place === "sheet" && w > 760);
   const [wide, high] = {
     // Half of the screen, but for the pup in its middle.
-    beside: [w / 2 - 68 - all.width + grid.width, h - menu.bottom - 28 - all.height + grid.height],
-    sheet: [w - 8, tight ? 44 * board.rows : under],
-    side: [Math.min(menu.left - 12, round.left - aside.width - 20) - all.left, h - 16],
+    beside: [w / 2 - 68 - all.width + grid.width, h - 24 - 92 - all.height + grid.height],
+    sheet: [w - 8, under],
+    side: [w - 180 - aside.width - all.left, h - 16],
   }[place];
   // Whole pixels of the screen for every pixel of the pictures.
   const dots = scale * devicePixelRatio;
@@ -568,7 +561,7 @@ panel.addEventListener("close", () => panel.open || tidy());
 // A click next to the buttons must not take the keyboard away either.
 panel.addEventListener("mousedown", (e) => e.preventDefault());
 panel.addEventListener("pointerdown", (e) => { if (!ways.contains(e.target) && !leave.contains(e.target)) showExits(false); });
-say.addEventListener("focus", () => { if (document.body.dataset.toy && document.body.dataset.toy !== "beside") close(); });
+say.addEventListener("focus", () => { if (panel.open && panel.dataset.place !== "beside") close(); });
 addEventListener("resize", () => { if (me) settle(); });
 
 /** Escape first takes back what was just begun. Returns whether there was
