@@ -2,7 +2,7 @@
 //! happened to it. In the code they are called bynames, because isles have
 //! titles too. Here is also what a pup shows of itself when it is clicked.
 
-use crate::fish::{self, species_of};
+use crate::fish::{self, Rarity, species_of};
 use crate::proto::LogEntry;
 
 pub struct Byname {
@@ -33,7 +33,7 @@ pub const NO_MUSIC: u8 = 13;
 pub const KNOWS_ALL: u8 = 14;
 
 /// Saved games know them by their row, so rows may only be added at the end.
-pub const BYNAMES: [Byname; 15] = [
+pub const BYNAMES: [Byname; 34] = [
     b("Smells of", ""),
     b("Lets the Fish Win", "Some days are like that."),
     b("Same Again, Please", "Twice the same, by hand."),
@@ -49,7 +49,118 @@ pub const BYNAMES: [Byname; 15] = [
     b("Fishes From a Cage", "Bars do not stop a line."),
     b("Danced Without Music", "Who needs a boombox?"),
     b("Knows Them by Name", ""),
+    // Those of `MILESTONES`, in the same order.
+    b("Regular at the Lake", "Fish caught"),
+    b("Older Than the Dock", "Fish caught"),
+    b("Part of the Lake Now", "Fish caught"),
+    b("Started a Collection", "Kinds of fish"),
+    b("Hundred Fish, No Cat", "Kinds of fish"),
+    b("Has a Lucky Paw", "Rare fish"),
+    b("Rare Is the New Usual", "Rare fish"),
+    b("Knows Where They Hide", "Epic fish"),
+    b("Talks to Big Fish", "Epic fish"),
+    b("Nobody Believed Me", "Legendary fish"),
+    b("Legends Know My Name", "Legendary fish"),
+    b("Basically a Myth", "Legendary fish"),
+    b("Pockets Full of Stars", "Shiny fish"),
+    b("Hugs First, Fish Later", "Things done together"),
+    b("Everybody's Best Pup", "Things done together"),
+    b("Such a Good Pup", "Sticks brought back"),
+    b("Would Fetch Again", "Sticks brought back"),
+    b("Glows in the Dark", "Fireflies kept"),
+    b("Sings With Mushrooms", "Notes of a song"),
 ];
+
+/// What is counted until it is enough for a byname.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Count {
+    Fish,
+    Kinds,
+    /// Fish that are at least this rare.
+    From(Rarity),
+    Shinies,
+    /// What is not in the book, a row of the tallies.
+    Tally(u8),
+}
+
+/// What is counted besides the fish. Saved games know these rows too.
+pub const TALLIES: usize = 4;
+pub const TOGETHER: u8 = 0;
+pub const BROUGHT: u8 = 1;
+pub const FIREFLIES: u8 = 2;
+/// The longest song, so this one is a best and not a sum.
+pub const SONG: u8 = 3;
+
+const FIRST_MILESTONE: u8 = 15;
+/// What to count and how many of it bring the byname.
+pub const MILESTONES: [(Count, u32); 19] = [
+    (Count::Fish, 50),
+    (Count::Fish, 500),
+    (Count::Fish, 2500),
+    (Count::Kinds, 25),
+    (Count::Kinds, 100),
+    (Count::From(Rarity::Rare), 10),
+    (Count::From(Rarity::Rare), 100),
+    (Count::From(Rarity::Epic), 5),
+    (Count::From(Rarity::Epic), 40),
+    (Count::From(Rarity::Legendary), 1),
+    (Count::From(Rarity::Legendary), 5),
+    (Count::From(Rarity::Legendary), 20),
+    (Count::Shinies, 5),
+    (Count::Tally(TOGETHER), 10),
+    (Count::Tally(TOGETHER), 100),
+    (Count::Tally(BROUGHT), 10),
+    (Count::Tally(BROUGHT), 100),
+    (Count::Tally(FIREFLIES), 5),
+    (Count::Tally(SONG), 12),
+];
+
+/// The byname of every milestone, how far a pup is and how far it has to go.
+pub fn milestones<'a>(
+    log: impl IntoIterator<Item = &'a LogEntry>,
+    tallies: &[u32; TALLIES],
+) -> [(u8, u32, u32); MILESTONES.len()] {
+    let mut have = [0u32; MILESTONES.len()];
+    for (n, (what, _)) in MILESTONES.iter().enumerate() {
+        if let Count::Tally(row) = what {
+            have[n] = tallies[*row as usize];
+        }
+    }
+    for e in log {
+        let Some(fish) = fish::get(e.species) else { continue };
+        for (n, (what, _)) in MILESTONES.iter().enumerate() {
+            have[n] = have[n].saturating_add(match what {
+                Count::Fish => e.count,
+                Count::Kinds => 1,
+                Count::From(rarity) if fish.rarity as u8 >= *rarity as u8 => e.count,
+                Count::Shinies => e.shinies as u32,
+                _ => 0,
+            });
+        }
+    }
+    std::array::from_fn(|n| (FIRST_MILESTONE + n as u8, have[n], MILESTONES[n].1))
+}
+
+/// Of everything that is counted the next milestone, the closest one first.
+pub fn next_milestones<'a>(
+    log: impl IntoIterator<Item = &'a LogEntry>,
+    tallies: &[u32; TALLIES],
+) -> Vec<(u8, u32, u32)> {
+    let mut next: Vec<(u8, u32, u32)> = Vec::new();
+    let kind = |row: u8| MILESTONES[(row - FIRST_MILESTONE) as usize].0;
+    for m in milestones(log, tallies) {
+        if m.1 < m.2 && next.last().is_none_or(|last| kind(last.0) != kind(m.0)) {
+            next.push(m);
+        }
+    }
+    next.sort_by_key(|m| std::cmp::Reverse(m.1 as u64 * 1000 / m.2 as u64));
+    next
+}
+
+/// Whether a byname is earned by counting, and its hint says what is counted.
+pub fn is_milestone(row: usize) -> bool {
+    row >= FIRST_MILESTONE as usize
+}
 
 /// No byname: the player wants none.
 pub const NONE: u8 = u8::MAX;
@@ -225,6 +336,29 @@ mod tests {
         let all: Vec<_> = (0..species_of(0).len() as u16).map(entry).collect();
         assert!(from_book(&all).contains(&KNOWS_ALL));
         assert!(!from_book(&all[1..]).contains(&KNOWS_ALL));
+    }
+
+    #[test]
+    fn milestones_are_reached_by_counting() {
+        assert_eq!(FIRST_MILESTONE as usize + MILESTONES.len(), BYNAMES.len());
+        let reached = |log: &[LogEntry], tallies| {
+            let all = milestones(log, &tallies).into_iter();
+            all.filter(|m| m.1 >= m.2).map(|m| BYNAMES[m.0 as usize].text).collect::<Vec<_>>()
+        };
+        let many = |name, count| LogEntry { count, ..entry(id(name)) };
+        assert!(reached(&[], [0; TALLIES]).is_empty());
+        assert!(reached(&[many("Neon Tetra", 49)], [9, 9, 4, 11]).is_empty());
+        assert_eq!(reached(&[many("Neon Tetra", 50)], [0; TALLIES]), ["Regular at the Lake"]);
+        let next = next_milestones(&[many("Neon Tetra", 60)], &[5, 0, 0, 0]);
+        assert_eq!(next[0], (FIRST_MILESTONE + 13, 5, 10));
+        assert!(next.contains(&(FIRST_MILESTONE + 1, 60, 500)));
+        assert_eq!(next.len(), 10);
+        // A legend is rare as well.
+        let legend = reached(&[many("Coelacanth", 10)], [0; TALLIES]);
+        assert_eq!(legend, ["Has a Lucky Paw", "Knows Where They Hide", "Nobody Believed Me", "Legends Know My Name"]);
+        let played = reached(&[], [10, 100, 5, 12]);
+        let want = ["Hugs First, Fish Later", "Such a Good Pup", "Would Fetch Again", "Glows in the Dark", "Sings With Mushrooms"];
+        assert_eq!(played, want);
     }
 
     #[test]

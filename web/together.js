@@ -22,11 +22,14 @@ const WORDS = [
   // `takes`: it is the one who asks that has the boat.
   [(who, takes) => (takes ? `${who} has a seat for you in the boat.` : `${who} would like to come along in your boat.`),
     (who, takes) => (takes ? `You keep a seat in your boat for ${who}.` : `You asked ${who} for a seat in the boat.`), "All aboard!"],
+  [(who) => `${who} holds out headphones. Listen along?`, (who) => `You hold out headphones to ${who}.`, "Put them on"],
 ];
 /** The two deeds that go on until somebody ends them. */
 const [LEASH, CAGE] = [6, 7];
 /** One sits in the boat of the other. */
 const RIDE = 8;
+/** Both hear the same songs, see jukebox.js. */
+const LISTEN = 9;
 
 const menu = $("#meet");
 const cards = $("#asks");
@@ -174,10 +177,12 @@ export function show(id) {
     // done, and in one boat nobody is tied to anything.
     const boat = pup.aboard(id);
     const words = boat & 1 ? "Hop in" : boat & 2 ? "Take along" : "";
-    const offered = catalog.deeds.map((_, n) => n).filter((n) => (n === RIDE ? words : boat & 4 ? false : boat & 8 ? n < LEASH : true));
+    const shares = pup.listens(game.me()) && pup.listens(game.me()) !== pup.listens(id);
+    const offered = catalog.deeds.map((_, n) => n).filter((n) => (n === LISTEN ? shares : n === RIDE ? words : boat & 4 ? false : boat & 8 ? n < LEASH : true));
     const buttons = offered.map((n) => {
       const [label] = catalog.deeds[n];
       if (n === RIDE) return el("button.slot.wide.all", { type: "button", onclick: () => choose(n) }, icon("boat"), el("span", {}, words), el("kbd", {}, 1));
+      if (n === LISTEN) return el("button.slot.wide.all", { type: "button", onclick: () => choose(n) }, icon("phones"), el("span", {}, "Share headphones"), el("kbd", {}, n));
       if (n >= LEASH) return holdButton(n, label, id);
       const button = el("button.slot", { type: "button", onclick: () => choose(n) });
       button.append(still(n, id, button).canvas, el("span", {}, label), el("kbd", {}, n + 1));
@@ -224,7 +229,7 @@ export function choose(deed) {
   if (!open || open === game.me() || !catalog.deeds[deed]) return;
   const id = open;
   const boat = pup.aboard(id);
-  if (boat & 4) {
+  if (boat & 4 && deed !== LISTEN) {
     if (!(boat & 3)) return;
     deed = RIDE;
   }

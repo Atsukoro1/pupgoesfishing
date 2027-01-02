@@ -16,11 +16,12 @@ const KEYS = [
   ["Sit or stand", "X"],
   ["Chat", "Enter"],
   ["Emotes", "1", "to", "8"],
-  ["The pup beside you", "E", "or a click"],
+  ["Pup beside you", "E", "or a click"],
   ["The sleeper's ear", "E", "or a click"],
   ["Answer a pup", "Y", "or", "N"],
   ["Slip out, or let go", "L"],
-  ["Pup, book, toys, pups", "C", "B", "T", "P"],
+  ["Your pup, book", "C", "B"],
+  ["Toys, who is here", "T", "P"],
   ["Isles, building", "I", "H"],
   ["Sound, options", "M", "O"],
 ];
@@ -29,8 +30,9 @@ const BUILDING = [
   ["Hand, broom", "V", "X"],
   ["Turn it, wider brush", "R", "B"],
   ["Another look", "the wheel"],
-  ["Move the view", "W", "A", "S", "D", "or right button"],
-  ["Empty the hand", "right click or", "Esc"],
+  ["Move the view", "W", "A", "S", "D"],
+  ["Drag the view", "right button"],
+  ["Empty the hand", "Esc", "or right click"],
   ["Undo, redo", "Ctrl", "Z", "Y"],
   ["Copy, take away", "Ctrl", "D", "Del"],
   ["Done", "H"],
@@ -56,6 +58,8 @@ let saying = 0;
 let said = 0;
 let me = 0;
 const mouth = el("div.porthole");
+/** The tab that is open, and was when the window was closed. */
+let leaf = 0;
 
 export function setMe(id) {
   me = id;
@@ -160,23 +164,49 @@ export function open({ onSound, askCode }) {
     onSound();
   }, after, picture);
   const code = el("output.secret", {}, "Hidden");
-  fill(dialog, "Options", el("div.columns.scroll", {},
-    el("div", {},
-      el("section", {}, el("h3", {}, "Sound"),
+  const leaves = [
+    ["Sound", "horn", () => [
+      el("section", {}, el("h3", {}, "How loud"),
         loud("Music", "music", "note"), loud("Nature", "nature", "tree"),
         loud("Effects", "effects", "spark", () => sound.play("hit")), loud("Voices", "voices", "talk", () => hear("Hello there!"))),
-      voiceSection()),
-    el("div", {},
+      voiceSection()]],
+    ["Keys", "keys", () => [
+      el("section", {}, el("h3", {}, "At the lake"), table(KEYS)),
+      el("section", {}, el("h3", {}, "At the workbench"), table(BUILDING))]],
+    ["Your pup", "paw", () => [
       el("section", {}, el("h3", {}, "Other pups"), askSwitch()),
-      el("section.forkeys", {}, el("h3", {}, "Keys"),
-        table(KEYS)),
-      el("section.forkeys", {}, el("h3", {}, "Keys at the workbench"), table(BUILDING)),
       el("section", {}, el("h3", {}, "Recovery code"),
         el("p", {}, "Brings your pup to another browser. Whoever has it can play as you."),
         el("div.row", {}, code,
           el("button", { type: "button", onclick: () => { code.textContent = saved.get("code", "No code is saved here"); } }, "Show"),
           el("button", { type: "button", onclick: () => copy(saved.get("code", "")) }, "Copy")),
-        el("div.row", {}, el("button", { type: "button", onclick: askCode }, "Use another code"))))));
+        el("div.row", {}, el("button", { type: "button", onclick: askCode }, "Use another code")))]],
+  ];
+  const panel = el("div.panel");
+  const tabs = leaves.map(([name, picture], n) => el(name === "Keys" ? "button.forkeys" : "button", { type: "button", onclick: () => turnTo(n) }, icon(picture), el("span", {}, name)));
+  function turnTo(n) {
+    leaf = n;
+    tabs.forEach((tab, k) => {
+      tab.setAttribute("aria-pressed", k === n);
+      tab.tabIndex = k === n ? 0 : -1;
+    });
+    panel.replaceChildren(el("div.columns.scroll", {}, leaves[n][2]()));
+  }
+  const nav = el("nav.tabs", {
+    "aria-label": "Options",
+    onkeydown(e) {
+      const by = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[e.key];
+      if (!by) return;
+      e.preventDefault();
+      const seen = tabs.filter((tab) => tab.offsetParent);
+      const to = seen[seen.indexOf(tabs[leaf]) + by];
+      if (!to) return;
+      turnTo(tabs.indexOf(to));
+      to.focus();
+    },
+  }, tabs);
+  fill(dialog, "Options", el("div.leaf", {}, nav, panel));
+  turnTo(leaf);
   dialog.showModal();
 }
 

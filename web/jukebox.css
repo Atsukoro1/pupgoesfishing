@@ -1,0 +1,52 @@
+/* --- listening together --- */
+
+/* A little screen of wood in the corner, and the songs below it. */
+#jukebox { position: absolute; left: calc(14px + var(--left)); top: calc(14px + var(--top)); width: 264px; padding: 10px 10px 12px; color: var(--ink); border-image: var(--sheet) 6 fill / 12px; pointer-events: auto; }
+#jukebox[hidden] { display: none; }
+#jukebox.open { width: 372px; }
+.screen { aspect-ratio: 16 / 9; margin-bottom: 8px; background: #2a2232; box-shadow: 0 0 0 4px #7b4752; }
+.screen iframe { display: block; width: 100%; height: 100%; border: 0; }
+#jukebox.silent .screen { display: none; }
+.what { display: flex; align-items: center; gap: 6px; }
+.what > div { flex: 1; min-width: 0; padding-left: 2px; }
+.what .tool { flex: none; }
+#jukebox :is(.song, .songs b) { display: block; font-weight: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#jukebox small { display: block; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plays .fold .icon { animation: nods 1s steps(2) infinite; }
+@keyframes nods { 50% { transform: translateY(-2px); } }
+
+.rest { display: none; flex-direction: column; gap: 10px; margin-top: 10px; }
+.open .rest { display: flex; }
+.adds { display: flex; gap: 8px; }
+.adds input { flex: 1; min-width: 0; }
+.adds button { flex: none; }
+.songs { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; max-height: min(226px, calc(100dvh / var(--zoom) - 480px)); min-height: 52px; overflow: hidden auto; }
+.songs li { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 2px 4px; }
+.songs li.on { border-image: var(--slot-on) 6 fill / 12px; }
+.songs li.quiet { display: block; padding: 4px; }
+.songs img { flex: none; width: 60px; height: 34px; object-fit: cover; background: #2a2232; }
+.songs li > div { flex: 1; min-width: 0; }
+.songs .tool { flex: none; }
+.loud { display: flex; align-items: center; gap: 10px; }
+.loud input { flex: 1; min-width: 0; }
+.ears { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.ears span { display: inline-flex; align-items: center; gap: 2px; }
+.ears .out { min-width: 28px; min-height: 28px; padding: 0; border-image: none; background: none; }
+.ears .out .icon { width: 14px; height: 14px; }
+
+/* The fish comes first, and the board of a game needs the whole page. */
+.hooked #jukebox.open { visibility: hidden; }
+
+@media (max-width: 760px) {
+  .listens #holds { top: calc(190px + var(--top)); }
+  #jukebox { left: calc(8px + var(--left)); top: calc(8px + var(--top)); width: 216px; padding: 8px 8px 10px; }
+  #jukebox.open { width: calc(100vw / var(--zoom) - 16px); max-width: 400px; }
+}
+@media (max-height: 520px) {
+  .listens #holds { left: auto; right: calc(10px + var(--right, 0px)); top: calc(8px + var(--top)); transform: none; }
+  .listens:has(#jukebox.open) #holds { visibility: hidden; }
+  #jukebox.open { width: 560px; max-width: calc(100vw / var(--zoom) - 90px); display: grid; grid-template-columns: 210px 1fr; gap: 0 12px; }
+  #jukebox.open .rest { grid-column: 2; grid-row: 1 / 3; margin: 0; gap: 6px; }
+  #jukebox.open .songs { max-height: calc(100dvh / var(--zoom) - 170px); }
+  #jukebox.open.silent { grid-template-columns: 180px 1fr; }
+}

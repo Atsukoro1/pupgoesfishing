@@ -6,10 +6,10 @@ use crate::art_hold;
 use crate::art_pup::{self, Act, Arm, Frame};
 use crate::canvas::Canvas;
 use pup_shared::boat::seat;
-use pup_shared::look::Look;
+use pup_shared::look::{Look, Slot, Style, items};
 use pup_shared::map::hash;
 use pup_shared::proto::Dir;
-use pup_shared::together::{BOOP, CAGE, DANCE, DEEDS, HIGH_FIVE, HUG, KISS, LEASH, PAT, RIDE};
+use pup_shared::together::{BOOP, CAGE, DANCE, DEEDS, HIGH_FIVE, HUG, KISS, LEASH, LISTEN, PAT, RIDE};
 
 /// One of the two pups before the play begins.
 pub struct Actor<'a> {
@@ -225,6 +225,10 @@ pub fn still(deed: u8, age: Option<i32>, a: &Look, b: &Look) -> Canvas {
     if deed as usize >= DEEDS.len() {
         return c;
     }
+    if deed == LISTEN {
+        listen(&mut c, age.unwrap_or(0), a, b);
+        return c;
+    }
     if deed == RIDE {
         ride(&mut c, age.unwrap_or(0), a, b);
         return c;
@@ -256,6 +260,33 @@ pub fn still(deed: u8, age: Option<i32>, a: &Look, b: &Look) -> Canvas {
     }
     sparkle(&mut c, deed, age, mouth(&one, &parts[0]), mouth(&two, &parts[1]));
     c
+}
+
+/// Side by side with headphones on, nodding along.
+fn listen(c: &mut Canvas, age: i32, a: &Look, b: &Look) {
+    let floor = STILL.1 - 4;
+    for (n, (look, x, dir)) in [(b, 43, Dir::Left), (a, 19, Dir::Right)].into_iter().enumerate() {
+        let nods = (age / 260 + n as i32) % 2;
+        let art = art_pup::draw(&with_headphones(look), if age / 2080 % 2 == 0 { Dir::Down } else { dir }, Frame::Sit, nods == 1);
+        c.draw(&art, x - art_pup::FEET.0, floor - art_pup::FEET.1 + nods, false);
+    }
+    for n in 0..2 {
+        let rise = (age / 40 + n * 22) % 44;
+        let x = 29 + n * 5 + [0, 1, 1, 0][(rise / 6 % 4) as usize];
+        let color = [0xFFD062, 0xEC7867][n as usize];
+        c.rect(x, 26 - rise / 2, 1, 4, color);
+        c.rect(x - 2, 29 - rise / 2, 2, 2, color);
+        c.rect(x, 26 - rise / 2, 3, 1, color);
+    }
+}
+
+/// What a pup looks like while it listens. Its hat waits.
+pub fn with_headphones(look: &Look) -> Look {
+    let mut look = *look;
+    if let Some(row) = items(Slot::Hat).iter().position(|it| it.style == Style::Headphones) {
+        look.wear[Slot::Hat as usize] = row as u8;
+    }
+    look
 }
 
 /// Both in a boat, and somewhere ahead.
@@ -401,6 +432,7 @@ pub fn icon(deed: u8) -> &'static [&'static str] {
         PAT => &["...ttt.", "..ttttt", ".o.ttt.", ".......", "..kkk..", ".kkkkk.", ".kkkkk."],
         LEASH => &[".ggg...", "g...g..", "g...g..", ".ggg...", "...g...", "....g.g", ".....g."],
         RIDE => &["...kr..", "...krr.", "...krrr", "...k...", "ttttttt", ".ttttt.", "b.bbb.b"],
+        LISTEN => &[".kkkkk.", "kk...kk", "k.....k", "k.....k", "rr...rr", "rr...rr", "rr...rr"],
         CAGE => &["...g...", "..ggg..", ".g.g.g.", "g..g..g", "g..g..g", "g..g..g", "ggggggg"],
         _ => &["...nnnn", "...n..n", "...n..n", "...n..n", ".nnnnnn", "nnnnnn.", ".n..n.."],
     }

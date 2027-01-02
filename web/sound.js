@@ -288,10 +288,10 @@ export function orchestra(ctx) {
     const often = (times) => Math.random() < times;
     const later = () => at + Math.random();
     if (mood.raining) {
-      // The rain rises, and so does its sound.
-      for (let k = 0; k < 7; k++) {
-        const f = 700 + Math.random() * 1300;
-        tone(later(), f, { level: 0.008 + Math.random() * 0.012, decay: 0.09, slide: f * 1.7, to: nature });
+      // A quiet patter of round drops.
+      for (let k = 0; k < 6; k++) {
+        const f = 420 + Math.random() * 480;
+        tone(later(), f, { level: 0.004 + Math.random() * 0.007, decay: 0.07, slide: f * 0.7, to: nature });
       }
     }
     if (mood.night && mood.warm > 0.4 && !mood.raining && often(0.4)) {
@@ -481,6 +481,19 @@ export function orchestra(ctx) {
     piece: (t) => knock(t, 0.2),
     dice(t) { for (let k = 0; k < 7; k++) knock(t + 0.09 * k + Math.random() * 0.04, 0.16 - k * 0.012, 1.3 + Math.random() * 0.7); },
     kick(t) { tone(t, 230, { level: 0.2, decay: 0.16, slide: 95, to: effects }); knock(t, 0.06, 0.6); },
+    // The stick through the air, and the lid of the jar with what comes out.
+    throw: (t) => swish(t, 0.07, 500, 1700, 0.24),
+    jar(t) { knock(t, 0.12, 1.5); chime(t + 0.1, [84, 89, 93, 96], 0.07, 0.05, 0.6); },
+    spark: (t) => chime(t, [89, 96], 0.05, 0.1, 0.5),
+    slips: (t) => chime(t, [96, 91, 88], 0.06, 0.045, 0.35),
+    sleeps: (t) => chime(t, [77, 81, 84, 89, 93, 89], 0.13, 0.09, 1.4),
+    bubble: (t) => tone(t, 520 + Math.random() * 360, { level: 0.05, attack: 0.002, decay: 0.06, slide: 1300, to: effects }),
+    // The four mushrooms, from a chord that goes with the music of the lake.
+    ...Object.fromEntries([65, 69, 72, 77].map((note, n) => [`note${n}`, (t) => {
+      chime(t, [note], 0, 0.15, 0.55);
+      tone(t, hertz(note - 12), { type: "triangle", level: 0.07, decay: 0.3, to: effects });
+    }])),
+    sour: (t) => chime(t, [64, 63, 58], 0.14, 0.09, 0.5),
     asked: (t) => chime(t, [76, 81, 84], 0.09, 0.1, 0.4),
     highfive(t) {
       clap(t, 0.42);
@@ -628,6 +641,9 @@ let nextSecond = 0;
 let near = { tape: -1, loud: 0, pan: 0 };
 let deck = null;
 
+/** 1 while a song plays in the headphones, and the lake is heard only faintly. */
+let deaf = 0;
+
 /** The songs of the two sides. A new pass begins every so many seconds, under
  *  the last notes of the one before. */
 const SONGS = [
@@ -711,13 +727,13 @@ const apply = () => {
   };
   band.walls.frequency.setTargetAtTime(mood.inside ? 900 : 20_000, band.ctx.currentTime, 0.15);
   // The music of the lake steps back for a boombox.
-  const lake = (1 - near.loud * 0.94) * (mood.inside ? 0.7 : 1);
+  const lake = (1 - deaf) * (1 - near.loud * 0.94) * (mood.inside ? 0.7 : 1);
   set(band.music, "music", lake, 0.3);
-  set(band.boombox, "music", near.loud ** 1.4, 0.15);
+  set(band.boombox, "music", (1 - deaf) * near.loud ** 1.4, 0.15);
   for (const song of SONGS) set(band.songs[song.side], "music", lake * song.level * song.part, 0.8);
   for (const { gain } of band.tune) gain.setTargetAtTime(written, band.ctx.currentTime, 0.8);
   for (const { gain } of band.quay) gain.setTargetAtTime(waltz * 0.8, band.ctx.currentTime, 0.8);
-  set(band.nature, "nature", mood.inside ? 0.5 : 1, 0.15);
+  set(band.nature, "nature", (mood.inside ? 0.5 : 1) * (1 - deaf * 0.7), 0.15);
   set(band.effects, "effects", 1, 0.08);
   set(band.voices, "voices", 1, 0.08);
 };
@@ -744,6 +760,12 @@ function playTape(now, clock) {
     tape.write(deck.next, now + deck.next * bar - clock, deck.out);
     deck.next++;
   }
+}
+
+export function setHeadphones(on) {
+  if (deaf === Number(on)) return;
+  deaf = Number(on);
+  apply();
 }
 
 /** Says which boombox is near; `tape` is -1 when there is none. */

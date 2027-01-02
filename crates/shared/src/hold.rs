@@ -32,9 +32,14 @@ pub fn lets(holder: (i32, i32), from: (i32, i32), to: (i32, i32), long: i32) -> 
     next <= long || next < far(from, holder)
 }
 
-fn clear(from: (i32, i32), to: (i32, i32), free: &impl Fn(i32, i32) -> bool) -> bool {
+/// The points straight from one place to another, without the first.
+fn line(from: (i32, i32), to: (i32, i32)) -> impl ExactSizeIterator<Item = (i32, i32)> {
     let steps = (to.0 - from.0).abs().max((to.1 - from.1).abs()).max(1);
-    (1..=steps).all(|n| free(from.0 + (to.0 - from.0) * n / steps, from.1 + (to.1 - from.1) * n / steps))
+    (0..steps).map(move |n| (from.0 + (to.0 - from.0) * (n + 1) / steps, from.1 + (to.1 - from.1) * (n + 1) / steps))
+}
+
+fn clear(from: (i32, i32), to: (i32, i32), free: &impl Fn(i32, i32) -> bool) -> bool {
+    line(from, to).all(|(x, y)| free(x, y))
 }
 
 /// Squares of the way around obstacles, and how many of them are looked at to
@@ -101,8 +106,10 @@ pub fn pull(
     let near = long - 2;
     if clear(from, holder, &free) {
         let step = (gap - near).min(TUG);
-        let at = |v: i32, to: i32| v + ((to - v) as f32 * step as f32 / gap as f32).round() as i32;
-        return Some((at(from.0, holder.0), at(from.1, holder.1)));
+        // One of the points that were looked at, and not one beside it.
+        let mut line = line(from, holder);
+        let n = (line.len() as i32 * step + gap / 2) / gap;
+        return line.nth((n - 1).max(0) as usize);
     }
     if !search() {
         return None;
@@ -126,6 +133,19 @@ pub fn pull(
 mod tests {
     use super::*;
     use crate::map::Map;
+
+    #[test]
+    fn nobody_is_pulled_into_the_thing_beside_the_way() {
+        for seed in 0..400 {
+            let free = |x: i32, y: i32| crate::map::hash(x / 3, y / 3, seed) % 12 != 0;
+            for n in 0..40 {
+                let holder = (100 + crate::map::hash(n, 0, seed) as i32 % 90, 100 + crate::map::hash(n, 1, seed) as i32 % 90);
+                if free(100, 100) && let Some(to) = pull((100, 100), holder, LONG, free, || false) {
+                    assert!(free(to.0, to.1), "from (100, 100) towards {holder:?} to {to:?}");
+                }
+            }
+        }
+    }
 
     /// Pulls until nothing moves any more.
     fn drag(mut at: (i32, i32), holder: (i32, i32), free: impl Fn(i32, i32) -> bool) -> (i32, i32) {

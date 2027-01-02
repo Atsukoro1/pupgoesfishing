@@ -224,9 +224,9 @@ fn used(kind: u8) -> State {
 
 fn toy(kind: u8, (x, y): (i32, i32)) -> ToyView {
     let state = used(kind);
-    let now = Moment { clock: 41_300, age: 9.0, turned: 0.7 };
+    let now = Moment { clock: 41_300, age: 9.0, turned: 0.7, lit: None };
     let music = kind == toys::BOOMBOX;
-    ToyView { x, y, art: art_toys::draw(&state, now), lift: 0, shadow: 14, music }
+    ToyView { x, y, art: art_toys::draw(&state, now), lift: 0, shadow: 14, music, spark: None, bubbles: Vec::new(), glows: None }
 }
 
 fn toy_sheet() {
@@ -234,7 +234,7 @@ fn toy_sheet() {
     let mut sheet = filled(TOYS.len() as i32 * w, h * 2, 0x6FA05A);
     for kind in 0..TOYS.len() as u8 {
         for (row, age) in [(0, 9.0), (1, 0.2)] {
-            let now = Moment { clock: 460 * 90 + row as u32 * 200, age, turned: row as f32 * 1.4 };
+            let now = Moment { clock: 460 * 90 + row as u32 * 200, age, turned: row as f32 * 1.4, lit: (row == 1).then_some(1) };
             sheet.draw(&art_toys::draw(&used(kind), now), kind as i32 * w, row * h, false);
         }
     }
@@ -885,6 +885,30 @@ fn boat_sheet() {
     save(&sheet, 3, "boat.png");
 }
 
+/// The games that are played by running about.
+fn play() {
+    use pup_client::scene::{BubbleView, SparkView};
+    let mut scene = Scene::new(300, 170);
+    let (x, y) = scene.place.map.spawn;
+    let (x, y) = (x, y + 60);
+    let mut song = toy(toys::SONG, (x - 60, y));
+    song.art = art_toys::draw(&State::new(toys::SONG).unwrap(), Moment { lit: Some(2), ..Default::default() });
+    song.glows = Some(art_toys::MUSHROOMS[2]);
+    let mut jar = toy(toys::FIREFLY, (x, y));
+    jar.spark = Some(SparkView { x: x + 20, y: y + 26, up: 22, bright: 1.0 });
+    let mut tub = toy(toys::BUBBLES, (x + 60, y));
+    tub.bubbles = (0..12).map(|n| BubbleView { x: x + 60 + (n * 37 % 90) - 40, y: y + n * 13 % 50 - 20, up: 20 + n, size: 3 + n % 4, tint: n as u32 % 4, burst: if n == 5 { 0.5 } else { 0.0 } }).collect();
+    let lies = toy(toys::STICK, (x + 20, y + 40));
+    let all = [song, jar, tub, lies];
+    let mut box_ = toy(toys::JUKEBOX, (x - 20, y + 44));
+    box_.art = art_toys::draw(&State::Jukebox { on: true }, Moment { clock: 900, ..Default::default() });
+    box_.glows = Some(art_toys::ARCH);
+    let all = { let [a, b, c, d] = all; [a, b, c, d, box_] };
+    for (name, hour) in [("play_day.png", 13.0), ("play_night.png", 23.0)] {
+        shot_with(&mut scene, name, (x, y), hour, 0.0, &[], &all);
+    }
+}
+
 fn main() {
     for what in std::env::args().skip(1) {
         match what.as_str() {
@@ -910,6 +934,7 @@ fn main() {
             "lake" => lake_sheet(),
             "lakes" => lake_scenes(),
             "toys" => toy_sheet(),
+            "play" => play(),
             "props" => props(),
             other => eprintln!("unknown preview: {other}"),
         }

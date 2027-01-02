@@ -993,6 +993,8 @@ function showTill() {
   const price = wanted.reduce((sum, it) => sum + it.price, 0);
   line.classList.toggle("due", wanted.length > 0);
   line.classList.toggle("free", !playing);
+  // The X closes as well. This one is for what is to be kept.
+  line.classList.toggle("same", playing && !wanted.length && !unsaved());
   line.classList.toggle("away", playing && !connected());
   write(till.coins, number(coins));
   write(till.count, wanted.length === 1 ? "1 thing," : `${wanted.length} things,`);

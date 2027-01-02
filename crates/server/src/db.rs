@@ -4,7 +4,7 @@
 mod isles;
 
 use crate::game::Stray;
-use pup_shared::byname::Earned;
+use pup_shared::byname::{Earned, TALLIES};
 use pup_shared::drift::Run;
 use pup_shared::proto::LogEntry;
 use pup_shared::look::{Look, Slot};
@@ -27,6 +27,8 @@ pub struct Account {
     pub owned: Vec<(u8, u8)>,
     pub log: Vec<LogEntry>,
     pub bynames: Vec<Earned>,
+    /// How often it did what leads to some of them.
+    pub tallies: [u32; TALLIES],
     /// The byname it wears, `None` if it never had any.
     pub byname: Option<u8>,
     /// The species that was caught last.
@@ -89,7 +91,7 @@ const SCHEMA: &str = "
 
 /// Changes to saved games since the first version, oldest first. SQLite counts
 /// in `user_version` how many of them a file has seen.
-const CHANGES: [&str; 5] = [
+const CHANGES: [&str; 6] = [
     "ALTER TABLE accounts ADD COLUMN voice BLOB",
     // `isle` and what follows it tell where on an isle a pup is.
     "CREATE TABLE isles (
@@ -150,6 +152,13 @@ const CHANGES: [&str; 5] = [
     // swim on from off the end of the dock. Places on isles stay what they are.
     "UPDATE accounts SET x = NULL, y = NULL;
     UPDATE strays SET x = 752, y = 1210;",
+    // `row` is one of the tallies of `byname`.
+    "CREATE TABLE tallies (
+        account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        row     INTEGER NOT NULL,
+        count   INTEGER NOT NULL,
+        PRIMARY KEY (account, row)
+    ) WITHOUT ROWID;",
 ];
 
 /// What was free before everything got a price. Pups keep what they wear.
@@ -267,6 +276,7 @@ impl Db {
             owned: Vec::new(),
             log: Vec::new(),
             bynames: Vec::new(),
+            tallies: [0; TALLIES],
             byname: None,
             smell: None,
             says: String::new(),
@@ -302,6 +312,7 @@ impl Db {
                         owned: Vec::new(),
                         log: Vec::new(),
                         bynames: Vec::new(),
+                        tallies: [0; TALLIES],
                         byname: r.get(11)?,
                         smell: r.get(12)?,
                         says: r.get(13)?,
@@ -344,6 +355,13 @@ impl Db {
                 })
             })?
             .collect::<Result<_>>()?;
+        let mut tallies = self.0.prepare_cached("SELECT row, count FROM tallies WHERE account = ?1")?;
+        for tally in tallies.query_map([account.id], |r| Ok((r.get::<_, u8>(0)?, r.get(1)?)))? {
+            let (row, count) = tally?;
+            if let Some(mine) = account.tallies.get_mut(row as usize) {
+                *mine = count;
+            }
+        }
         Ok(Some(account))
     }
 
@@ -457,6 +475,13 @@ impl Db {
         let at = |r: &rusqlite::Row| Ok(Some((r.get::<_, Option<u16>>(0)?, r.get::<_, Option<u16>>(1)?)));
         let (x, y) = self.0.query_row("SELECT x, y FROM accounts WHERE id = ?1", [account], at).unwrap()?;
         x.zip(y)
+    }
+
+    pub fn save_tally(&self, account: i64, row: u8, count: u32) -> Result<()> {
+        self.0
+            .prepare_cached("INSERT OR REPLACE INTO tallies (account, row, count) VALUES (?1, ?2, ?3)")?
+            .execute(params![account, row, count])
+            .map(drop)
     }
 
     /// A byname that was earned, and who else was part of it.

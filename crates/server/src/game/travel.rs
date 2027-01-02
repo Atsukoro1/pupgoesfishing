@@ -84,6 +84,7 @@ impl Game {
         let mut news: Vec<_> = std::iter::once(sign).chain(stock).chain(here.map(|(id, s)| ServerMsg::Player(s.player(*id)))).collect();
         news.extend(self.toys_in(place).into_iter().map(|toy| ServerMsg::Toy(toy.clone())));
         news.extend(self.holds_in(place));
+        news.extend(self.listeners_in(place, id));
         // A rare fish may be on a line already.
         news.extend(self.players.iter().filter(|(other, s)| **other != id && s.place == place).filter_map(|(other, s)| {
             let (LineState::Bite { catch, .. } | LineState::Reeling { catch, .. }) = &s.line.as_ref()?.state else { return None };
@@ -98,6 +99,10 @@ impl Game {
             self.send(id, &msg);
         }
         self.tell(place, &ServerMsg::Player(me));
+        let to = self.listens_to(id);
+        if to != 0 {
+            self.tell(place, &ServerMsg::Listens { id, to });
+        }
     }
 
     /// Takes a pup to a place that it may enter.

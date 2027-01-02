@@ -7,6 +7,7 @@ mod build;
 mod harbour;
 mod lobby;
 mod places;
+mod play;
 mod rooms;
 mod sleeper;
 
@@ -14,11 +15,10 @@ use crate::art_props::smooth;
 use crate::art_fish;
 use crate::art_hold;
 use crate::art_pup::{self, Frame};
-use crate::art_toys::{self, Moment};
 use crate::canvas::Canvas;
 use crate::deeds;
 use crate::scene::place::GRID;
-use crate::scene::{AnswerView, DeedView, FishView, FledView, HoldView, LineView, Prize, PupView, Scene, StrayView, ToyView, Tug, View};
+use crate::scene::{AnswerView, DeedView, FishView, FledView, HoldView, LineView, Prize, PupView, Scene, StrayView, Tug, View};
 use build::Building;
 use harbour::{Behind, Harbour};
 use lobby::Lobby;
@@ -27,13 +27,14 @@ use rooms::{Inside, TRADER};
 use pup_shared::byname::{self, Profile};
 use pup_shared::drift::{DASH_MS, Way};
 use pup_shared::hold;
+use pup_shared::jukebox::{Juke, Room};
 use pup_shared::look::{Look, Slot};
-use pup_shared::map::CAST_RANGE;
+use pup_shared::map::{CAST_RANGE, keeps_line};
 use pup_shared::proto::{ClientMsg, Dir, Goal, LogEntry, Motion, Player, Pose, ServerMsg, Stray, VERSION, WALK_SPEED};
 use pup_shared::reel::{BAR, CALM_MS, DIVE_MS, MISSES_TO_LOSE, Reel, Step, Tap};
 use pup_shared::sleeper::leash as leash_of;
 use pup_shared::together::{CAGE, DEEDS, LEASH, in_reach};
-use pup_shared::toys::{Act, Board, EMPTY, NEAR, Outcome, Placed, State};
+use pup_shared::toys::{Act, Board, EMPTY, Fly, NEAR, Outcome, Placed, State};
 use pup_shared::voice::Voice;
 use pup_shared::{fish, rules};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -145,6 +146,7 @@ struct Toy {
     turned: f32,
     /// When it was taken out or, for dice, rolled.
     since: f64,
+    show: play::Show,
 }
 
 /// Something two pups do together.
@@ -298,6 +300,8 @@ pub struct App {
     ended: f64,
     /// When a cast was sent that the server has not answered yet.
     casting: f64,
+    /// Where the pup was when it cast.
+    stood: (u16, u16),
     /// The pup fishes by itself, because nobody answered its bites.
     alone: bool,
     /// Where on the screen a finger or button is held to walk there.
@@ -316,6 +320,9 @@ pub struct App {
     followed: (f32, f32),
     lobby: Lobby,
     log: HashMap<u16, LogEntry>,
+    tallies: [u32; byname::TALLIES],
+    /// Which pups here wear headphones, and whose jukebox they hear.
+    listens: HashMap<u32, u32>,
     pub owned: HashSet<(u8, u8)>,
     pub coins: u32,
     fish_art: HashMap<u16, Canvas>,
@@ -409,6 +416,7 @@ impl App {
             breath: None,
             ended: f64::MIN,
             casting: f64::MIN,
+            stood: (0, 0),
             alone: false,
             heading: None,
             resume: None,
@@ -419,6 +427,8 @@ impl App {
             followed: camera,
             lobby: Lobby::default(),
             log: HashMap::new(),
+            tallies: [0; byname::TALLIES],
+            listens: HashMap::new(),
             owned: HashSet::new(),
             coins: 0,
             fish_art: HashMap::new(),
@@ -456,6 +466,11 @@ impl App {
         self.tell_server(ClientMsg::Chat(text.into()));
     }
 
+    /// Tells others that the player writes a message, or stopped.
+    pub fn writes(&mut self, on: bool) {
+        self.tell_server(ClientMsg::Writes(on));
+    }
+
     pub fn rename(&mut self, name: &str) {
         self.tell_server(ClientMsg::Rename(name.into()));
     }
@@ -474,6 +489,12 @@ impl App {
 
     pub fn set_voice(&mut self, voice: Voice) {
         self.tell_server(ClientMsg::SetVoice(voice));
+    }
+
+    /// The bynames that come next by counting: row, how many it has, how many it
+    /// needs.
+    pub fn milestones(&self) -> Vec<(u8, u32, u32)> {
+        byname::next_milestones(self.log.values(), &self.tallies)
     }
 
     /// Puts a byname under the name, or none.
@@ -553,6 +574,7 @@ impl App {
         self.sleeper = sleeper::Sleeper::default();
         self.passage = None;
         self.actors.clear();
+        self.listens.clear();
         self.toys.clear();
         self.strays.clear();
         self.fleet.clear();
@@ -627,6 +649,7 @@ impl App {
                 self.coins = coins;
                 self.owned = owned.iter().copied().collect();
                 self.log = log.iter().map(|e| (e.species, *e)).collect();
+                self.tallies = Default::default();
                 let fields = format!(
                     "\"id\":{id},\"code\":{},\"coins\":{coins},\"raining\":{raining},\"owned\":{},\"log\":{},\"bynames\":{}",
                     json(&code),
@@ -640,6 +663,7 @@ impl App {
             ServerMsg::Player(p) => self.on_player(p),
             ServerMsg::Left(id) => {
                 self.actors.remove(&id);
+                self.listens.remove(&id);
                 self.deeds.retain(|d| d.a != id && d.b != id);
                 self.event("left", &format!("\"id\":{id}"));
             }
@@ -656,6 +680,10 @@ impl App {
                 self.path.clear();
                 self.tug = None;
                 self.sent = motion;
+                // Set down somewhere else, with the line still out.
+                if !keeps_line(self.stood, (motion.x, motion.y)) {
+                    self.stood = (motion.x, motion.y);
+                }
                 if let Some(a) = self.mine_mut() {
                     a.player.motion = motion;
                     (a.x, a.y) = (motion.x as f32, motion.y as f32);
@@ -743,6 +771,24 @@ impl App {
             }
             ServerMsg::Chat { id, text } => {
                 self.event("chat", &format!("\"id\":{id},\"text\":{}", json(&text)));
+            }
+            ServerMsg::Listens { id, to } => {
+                let before = self.listens_to(id);
+                if to == 0 { self.listens.remove(&id) } else { self.listens.insert(id, to) };
+                if (before == 0) != (to == 0)
+                    && let Some(a) = self.actors.get_mut(&id)
+                {
+                    a.art.clear();
+                }
+            }
+            ServerMsg::Room(room) => self.tell_room(room),
+            ServerMsg::Tally { row, count } => {
+                if let Some(mine) = self.tallies.get_mut(row as usize) {
+                    *mine = count;
+                }
+            }
+            ServerMsg::Writes { id, on } => {
+                self.event("writes", &format!("\"id\":{id},\"on\":{on}"));
             }
             ServerMsg::Emote { id, emote } => {
                 if let Some(a) = self.actors.get_mut(&id) {
@@ -1204,7 +1250,7 @@ impl App {
             self.alone = false;
             self.event("reel", "");
         } else if self.mine().is_some_and(|a| a.player.bobber.is_none()) {
-            if !self.go_in() {
+            if !self.throw_stick() && !self.go_in() {
                 self.cast_ahead();
             }
         } else if self.alone {
@@ -1306,6 +1352,7 @@ impl App {
         let (dx, dy) = (to.0 as f32 - a.x, to.1 as f32 - a.y);
         a.player.motion.dir = facing(dx, dy);
         a.player.motion.pose = Pose::Sit;
+        self.stood = (a.player.motion.x, a.player.motion.y);
         self.send_motion();
         self.tell_server(ClientMsg::Cast { x: to.0 as u16, y: to.1 as u16 });
     }
@@ -1331,7 +1378,7 @@ impl App {
                 return self.event("pup", &format!("\"id\":{id}"));
             }
         }
-        if self.too_soon() || self.scratches_on(to) {
+        if self.too_soon() || self.scratches_on(to) || self.throws_at(to) {
             return;
         }
         self.stop_plans();
@@ -1346,6 +1393,9 @@ impl App {
             return;
         }
         if let Some(owner) = self.toy_at(to) {
+            if self.sings_at(owner, to) {
+                return;
+            }
             return self.use_toy(owner);
         }
         if let Some((way, to)) = self.in_room_at(to) {
@@ -1681,7 +1731,10 @@ impl App {
             self.sent = Motion { x: at.x ^ 1, ..at };
         }
         if let Some(actor) = self.actors.get_mut(&a) {
-            actor.player.motion = at;
+            let m = std::mem::replace(&mut actor.player.motion, at);
+            if self.me == Some(a) && (m.x, m.y) != (at.x, at.y) {
+                self.stood = (at.x, at.y);
+            }
         }
         self.event("together", &format!("\"a\":{a},\"b\":{b},\"deed\":{deed}"));
     }
@@ -1797,10 +1850,11 @@ impl App {
         let old = self.toys.get_mut(&owner).filter(|t| t.placed.state.kind() == placed.state.kind());
         // Whatever moves without a jump goes on from where it was.
         let near = |t: &&mut Toy| (t.x - x).hypot(t.y - y) < 160.0;
-        let Some(toy) = old.filter(near) else {
+        let kind = placed.state.kind();
+        let Some(toy) = old.filter(|t| play::jumps(kind) || near(t)) else {
             // Long past, so that the dice do not roll by themselves.
             let since = now - 60_000.0;
-            let toy = Toy { x, y, speed: 0.0, turned: 0.0, since, placed };
+            let toy = Toy { x, y, speed: 0.0, turned: 0.0, since, placed, show: play::Show::default() };
             let sits = matches!(toy.placed.state, State::Table(_)) && Some(owner) == self.me;
             self.toys.insert(owner, toy);
             if heard {
@@ -1831,7 +1885,15 @@ impl App {
             }
             _ => None,
         };
-        let ball = toy.placed.state == State::Ball;
+        // Whoever follows it sees where it is anyway.
+        let flies = |s: &State| matches!(s, State::Firefly { fly: Fly::Free(..), .. });
+        let (a, b) = (&before.state, &toy.placed.state);
+        let ball = *b == State::Ball || (flies(a) && flies(b)) || (a == b && b.kind() == pup_shared::toys::STICK);
+        let rolls = matches!((a, b), (State::Stick { by: EMPTY, .. }, State::Stick { by: EMPTY, .. }));
+        if rolls {
+            toy.speed = (x - before.x as f32).hypot(y - before.y as f32) * 10.0;
+        }
+        let sound = sound.or_else(|| self.toy_news(owner, &before.state));
         if let Some(name) = sound.filter(|_| heard) {
             self.sound(name);
         }
@@ -1841,6 +1903,36 @@ impl App {
     }
 
     /// Tells the page all about a toy.
+    /// Whose jukebox a pup hears, or 0.
+    pub fn listens_to(&self, id: u32) -> u32 {
+        self.listens.get(&id).copied().unwrap_or(0)
+    }
+
+    /// What the page needs to play along. `at` is how far the first song is.
+    fn tell_room(&mut self, room: Option<Room>) {
+        let Some(room) = room else { return self.event("room", "\"owner\":0") };
+        let me = self.me.and_then(|id| self.actors.get(&id)).map_or(0, |a| a.player.who);
+        let mine = me == room.owner;
+        let server = self.clock.0 as f64 + self.now - self.clock.1;
+        let songs = list(&room.songs, |s| {
+            let video = String::from_utf8_lossy(&s.video);
+            format!("[{},{},{},{}]", s.n, json(&video), json(&s.by), mine || s.who == me)
+        });
+        let fields = format!(
+            "\"owner\":{},\"mine\":{mine},\"name\":{},\"at\":{},\"songs\":{songs},\"pups\":{}",
+            room.owner,
+            json(&room.name),
+            (server - room.since as f64).max(0.0) as u64,
+            list(&room.pups, |(id, name)| format!("[{id},{}]", json(name))),
+        );
+        self.event("room", &fields);
+    }
+
+    /// Tells the server what the player does with the headphones.
+    pub fn juke(&mut self, juke: Juke) {
+        self.tell_server(ClientMsg::Juke(juke));
+    }
+
     fn tell_toy(&mut self, owner: u32) {
         let Some(toy) = self.toys.get(&owner) else { return };
         let Placed { x, y, state, .. } = &toy.placed;
@@ -1851,6 +1943,16 @@ impl App {
                 format!(",\"faces\":{},\"rolls\":{rolls},\"by\":{by}", list(faces, number))
             }
             State::Boombox { tape } => format!(",\"tape\":{}", tape.map_or(-1, i32::from)),
+            State::Stick { by, .. } => format!(",\"held\":{by}"),
+            State::Bubbles { on } | State::Jukebox { on } => format!(",\"on\":{on}"),
+            State::Song(s) => format!(
+                ",\"sings\":{},\"over\":{},\"notes\":{},\"best\":{}",
+                s.is_on(), s.over, s.notes.len() - (s.over && (s.done as usize) < s.notes.len()) as usize, s.best,
+            ),
+            State::Firefly { fly, won, .. } => {
+                let on = if let Fly::On(id) = fly { *id } else { EMPTY };
+                format!(",\"awake\":{},\"held\":{on},\"won\":{won}", *fly != Fly::Jar)
+            }
             State::Table(t) => {
                 let (cells, last, line, check) = match &t.board {
                     Board::Four(g) => {
@@ -1900,7 +2002,7 @@ impl App {
     /// The toy at a point of the world.
     fn toy_at(&self, (x, y): (i32, i32)) -> Option<u32> {
         let hit = |t: &&Toy| (x - t.x as i32).abs() < 15 && (-26..6).contains(&(y - t.y as i32));
-        self.toys.values().filter(hit).max_by_key(|t| t.y as i32).map(|t| t.placed.owner)
+        self.toys.values().filter(|t| !play::is_out_of_reach(t)).filter(hit).max_by_key(|t| t.y as i32).map(|t| t.placed.owner)
     }
 
     pub fn put_toy(&mut self, kind: u8) {
@@ -2038,7 +2140,7 @@ impl App {
                 a.player.motion.dir = facing(tx - a.x, ty - a.y);
             }
             self.send_motion();
-            return if kind == pup_shared::toys::BOOMBOX {
+            return if matches!(kind, pup_shared::toys::BOOMBOX | pup_shared::toys::JUKEBOX) {
                 self.event("toyopen", &format!("\"owner\":{owner}"));
             } else {
                 self.act_on_toy(owner, Act::Touch);
@@ -2086,7 +2188,8 @@ impl App {
     }
 
     fn roll_balls(&mut self, dt: f32) {
-        for t in self.toys.values_mut().filter(|t| t.placed.state == State::Ball) {
+        let rolls = |s: &State| matches!(s, State::Ball | State::Stick { by: EMPTY, .. });
+        for t in self.toys.values_mut().filter(|t| rolls(&t.placed.state)) {
             let (dx, dy) = (t.placed.x as f32 - t.x, t.placed.y as f32 - t.y);
             let ease = 1.0 - (-dt * 12.0).exp();
             t.x += dx * ease;
@@ -2121,6 +2224,9 @@ impl App {
         let leash = self.leashed_to();
         let mut taut = false;
         let heading = self.heading.map(|to| self.world_at(to));
+        let float = self.float_near();
+        // Whoever has the firefly is easier to catch.
+        let speed = WALK_SPEED as f32 * if self.shines() { 0.84 } else { 1.0 };
         let Some(a) = self.me.and_then(|id| self.actors.get_mut(&id)) else { return };
         let keys = if self.building.is_on() { 0 } else { self.keys };
         let held = |k: u8| (keys & k != 0) as i32 as f32;
@@ -2156,9 +2262,14 @@ impl App {
             a.y += (motion.y as f32 - a.y).clamp(-step, step);
             if motion.pose == Pose::Walk && self.path.is_empty() {
                 motion.pose = Pose::Stand;
+                // After a step or two it goes on fishing.
+                if let Some((x, y)) = float {
+                    motion.dir = facing(x as f32 - a.x, y as f32 - a.y);
+                    motion.pose = Pose::Sit;
+                }
             }
         } else {
-            let step = WALK_SPEED as f32 * dt;
+            let step = speed * dt;
             let step = if keys == 0 { step.min(far) } else { step };
             let (dx, dy) = (go.0 / far * step, go.1 / far * step);
             let before = (a.x, a.y);
@@ -2210,6 +2321,13 @@ impl App {
                 self.begin_scratch(ear);
             }
         }
+    }
+
+    /// The own float, unless the pup has walked away from it, even if the
+    /// server has not said yet that the line is in.
+    fn float_near(&self) -> Option<(u16, u16)> {
+        let p = &self.mine()?.player;
+        p.bobber.filter(|_| self.in_boat() || keeps_line(self.stood, (p.motion.x, p.motion.y)))
     }
 
     /// At the end of a way, on land and on the water: the cast or the question
@@ -2273,9 +2391,7 @@ impl App {
         }
         let (pup, ahead) = match self.mine() {
             Some(a) => {
-                // Walking ends the fishing, even if the server has not said so yet.
-                let line = a.player.bobber.filter(|_| a.player.motion.pose != Pose::Walk);
-                let ahead = line.map_or((0.0, self.harbour.sink()), |(x, y)| ((x as f32 - a.x) * 0.4, (y as f32 - a.y) * 0.4));
+                let ahead = self.float_near().map_or((0.0, self.harbour.sink()), |(x, y)| ((x as f32 - a.x) * 0.4, (y as f32 - a.y) * 0.4));
                 ((a.x, a.y - EYES), self.head_from(a).unwrap_or(ahead))
             }
             // The connection is lost: the picture stays where it is.
@@ -2368,6 +2484,7 @@ impl App {
         self.keep_doors(dt);
         self.keep_room();
         self.roll_balls(dt);
+        self.go_on_with_toys(dt);
         self.go_on_with_deeds();
         self.go_on_with_holds();
         self.fish_on();
@@ -2417,7 +2534,11 @@ impl App {
             let excited = a.prize.is_some_and(|p| now - p.1 < PRIZE_MS) || clock % 9000 < 2200;
             let wag = part.map_or(excited && clock / 170 % 2 == 0, |p| p.0.wag);
             let key = (dir as u8, frame, wag);
-            a.art.entry(key).or_insert_with(|| art_pup::draw(&a.player.look, dir, frame, wag));
+            let hears = self.listens.contains_key(id);
+            a.art.entry(key).or_insert_with(|| {
+                let worn = if hears { deeds::with_headphones(&a.player.look) } else { a.player.look };
+                art_pup::draw(&worn, dir, frame, wag)
+            });
             if let Some((species, _)) = a.prize
                 && let Some(s) = fish::get(species)
             {
@@ -2515,7 +2636,7 @@ impl App {
             trader: self.trader_view(),
             answers: self.answers.iter().map(|(a, since)| AnswerView { age: ((now - since) / 1000.0) as f32, ..*a }).collect(),
         };
-        let toys = self.toys.values().map(|t| t.view(now)).collect::<Vec<_>>();
+        let toys = self.toys.values().map(|t| self.toy_view(t)).collect::<Vec<_>>();
         let nap = self.nap_view();
         self.scene.plan = plan;
         self.scene.boats = boats;
@@ -2554,30 +2675,6 @@ impl App {
             all.extend([w.at.0 as f32 + w.part.0 - part.0, w.at.1 as f32 + w.part.1 - part.1]);
         }
         all
-    }
-}
-
-impl Toy {
-    fn view(&self, now: f64) -> ToyView {
-        let state = &self.placed.state;
-        let moment = Moment {
-            clock: now as u64 as u32 & 0x3FFF_FFFF,
-            age: ((now - self.since) / 1000.0) as f32,
-            turned: self.turned,
-        };
-        ToyView {
-            x: self.x.round() as i32,
-            y: self.y.round() as i32,
-            art: art_toys::draw(state, moment),
-            // A fast ball hops.
-            lift: ((self.turned * 1.7).sin().abs() * (self.speed / 14.0).min(9.0)) as i32,
-            shadow: match state {
-                State::Ball => 7,
-                State::Dice { .. } => 12,
-                _ => 15,
-            },
-            music: matches!(state, State::Boombox { tape: Some(_) }),
-        }
     }
 }
 
@@ -2970,6 +3067,41 @@ mod tests {
             }
         }
         assert!(slowest > 35.0 && fastest < 115.0, "between {slowest} and {fastest} pixels per second");
+    }
+
+    #[test]
+    fn a_touched_key_does_not_end_the_fishing() {
+        let mut app = joined();
+        app.frame(16.0);
+        let m = app.mine().unwrap().player.motion;
+        let float = (m.x, m.y - 60);
+        app.cast((float.0 as i32, float.1 as i32));
+        app.on_server(&ServerMsg::Bobber { id: 7, at: Some(float) }.encode(), 20.0);
+        let mut n = 1;
+        let mut frames = |app: &mut App, keys: u8, count: usize| {
+            app.set_keys(keys);
+            for _ in 0..count {
+                n += 1;
+                app.frame(n as f64 * 16.0);
+            }
+        };
+        frames(&mut app, 0, 60);
+        let ahead = app.ahead;
+        // A touch, and then some steps away from the water.
+        for count in [1, 15] {
+            frames(&mut app, key::DOWN, count);
+            assert!(app.mine().unwrap().y > m.y as f32);
+            assert!(app.float_near().is_some(), "{count} frames");
+            frames(&mut app, 0, 30);
+            let now = app.mine().unwrap().player.motion;
+            assert_eq!((now.pose, now.dir), (Pose::Sit, Dir::Up), "back to fishing after {count} frames");
+            assert!((app.ahead.1 - ahead.1).abs() < 8.0, "the view stays at the float");
+        }
+        // Who goes on walking goes away.
+        frames(&mut app, key::DOWN, 20);
+        assert!(app.float_near().is_none());
+        frames(&mut app, 0, 5);
+        assert_eq!(app.mine().unwrap().player.motion.pose, Pose::Stand);
     }
 
     #[test]

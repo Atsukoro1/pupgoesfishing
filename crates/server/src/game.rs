@@ -8,6 +8,8 @@ mod boats;
 mod bynames;
 mod harbour;
 mod hold;
+mod jukebox;
+mod play;
 mod isles;
 #[cfg(test)]
 mod mixed;
@@ -24,12 +26,13 @@ pub use strays::Stray;
 use crate::db::{Account, Db};
 use axum::body::Bytes;
 use pup_shared::byname::{self, Earned};
+use pup_shared::jukebox::Juke;
 use pup_shared::isle::{ISLE_SLOT, ITEMS, LAND_SLOT, LEVELS};
 use pup_shared::look::{self, Look, SLOTS};
-use pup_shared::map::hash;
+use pup_shared::map::{hash, keeps_line};
 use pup_shared::proto::{
     self, ClientMsg, LogEntry, MAX_CHAT_CHARS, MAX_NAME_CHARS, Motion, Player, ServerMsg,
-    clean_text,
+    WRITING_MS, clean_text,
 };
 use pup_shared::reel::{BITE_WINDOW_MS, CALM_MS, DIVE_MS, Reel, Step, TAP_TIMEOUT_MS, TAP_TOLERANCE_MS};
 use pup_shared::rng::Rng;
@@ -152,6 +155,7 @@ struct Session {
     log: HashMap<u16, LogEntry>,
     /// The bynames it has earned, and the one it wears. `None` until the first.
     bynames: HashSet<u8>,
+    tallies: [u32; byname::TALLIES],
     byname: Option<u8>,
     /// The species that was caught last.
     smell: Option<u16>,
@@ -167,6 +171,8 @@ struct Session {
     motion: Motion,
     moved: bool,
     line: Option<Line>,
+    /// Where the pup stood when it cast.
+    stood: (u16, u16),
     frames: Bucket,
     actions: Bucket,
     /// Travelling, and what the owner of an isle decides.
@@ -177,6 +183,8 @@ struct Session {
     /// Changes of the light on an isle.
     lights: Bucket,
     scratches: Bucket,
+    /// When others were last told that the pup writes, 0 while it does not.
+    writes: u64,
 }
 
 impl Session {
@@ -227,6 +235,7 @@ pub struct Game {
     sleeper: sleeper::Sleeper,
     /// What was going on with pups that left just now, and when they did.
     notes: HashMap<i64, (bynames::Notes, u64)>,
+    rooms: jukebox::Rooms,
     next_id: u32,
     raining: bool,
     /// Players whose connection cannot keep up; removed on the next tick.
@@ -266,6 +275,7 @@ impl Game {
             rung: 0,
             sleeper: sleeper::Sleeper::default(),
             notes: HashMap::new(),
+            rooms: Default::default(),
             next_id: 1,
             raining: is_raining(now),
             lagging: Vec::new(),
@@ -385,6 +395,7 @@ impl Game {
             owned: account.owned.iter().copied().collect(),
             log: account.log.iter().map(|e| (e.species, *e)).collect(),
             bynames: account.bynames.iter().map(|it| it.row).collect(),
+            tallies: account.tallies,
             byname: account.byname,
             smell: account.smell,
             says: account.says,
@@ -405,6 +416,8 @@ impl Game {
             edits: Bucket::new(40.0, 15.0, now),
             lights: Bucket::new(5.0, 1.0, now),
             scratches: Bucket::new(4.0, 3.5, now),
+            writes: 0,
+            stood: (0, 0),
         };
         self.players.insert(id, session);
         let mut bynames = account.bynames;
@@ -427,6 +440,10 @@ impl Game {
         self.arrive(id);
         self.float_comes(who, now);
         self.hear_of_home(id);
+        self.recall_listener(id, now);
+        for (row, count) in account.tallies.into_iter().enumerate().filter(|t| t.1 > 0) {
+            self.send(id, &ServerMsg::Tally { row: row as u8, count });
+        }
         if account.stay.is_some() && place == LAKE {
             self.notice(id, "The isle where you were is not open to you now, so you are back at the lake.");
         }
@@ -436,6 +453,7 @@ impl Game {
     pub fn leave(&mut self, id: u32, now: u64) {
         self.ashore(id);
         if let Some(s) = self.players.remove(&id) {
+            self.forget_listener(id, s.account, now);
             self.forget_holds(id, s.place);
             self.forget_offers(id);
             self.rise(id);
@@ -483,6 +501,7 @@ impl Game {
                 | ClientMsg::Ring
                 | ClientMsg::Says(_)
                 | ClientMsg::Show(_)
+                | ClientMsg::Juke(Juke::Add(_) | Juke::Drop(_) | Juke::TakeOff | Juke::Out(_))
         );
         if limited && !s.actions.take(1.0, now) {
             return;
@@ -521,9 +540,12 @@ impl Game {
             ClientMsg::SetLook(look) => self.on_set_look(id, look),
             ClientMsg::Rename(name) => self.on_rename(id, &name, now),
             ClientMsg::SetVoice(voice) => self.on_set_voice(id, voice),
-            ClientMsg::PutToy(kind) => self.on_put_toy(id, kind),
-            ClientMsg::PackToy => self.pack_toy(id),
-            ClientMsg::UseToy { owner, act } => self.on_use_toy(id, owner, act),
+            ClientMsg::PutToy(kind) => self.on_put_toy(id, kind, now),
+            ClientMsg::PackToy => {
+                self.close_room(id);
+                self.pack_toy(id);
+            }
+            ClientMsg::UseToy { owner, act } => self.on_use_toy(id, owner, act, now),
             ClientMsg::Offer { to, deed } => self.on_offer(id, to, deed, now),
             ClientMsg::Answer { from, deed, yes } => self.on_answer(id, from, deed, yes, now),
             ClientMsg::Travel(goal) => self.on_travel(id, goal, now),
@@ -543,6 +565,8 @@ impl Game {
             ClientMsg::Row { x, y, heading, rows } => self.on_row(id, (x, y), heading, rows, now),
             ClientMsg::Ashore => self.ashore(id),
             ClientMsg::Scratch { ear } => self.on_scratch(id, ear as usize, now),
+            ClientMsg::Writes(on) => self.on_writes(id, on, now),
+            ClientMsg::Juke(juke) => self.on_juke(id, juke, now),
         }
     }
 
@@ -574,8 +598,11 @@ impl Game {
             }
             s.motion = to;
             s.moved = true;
+            let keeps = keeps_line(s.stood, (to.x, to.y));
             self.stepped(id, now);
-            self.pull_in(id);
+            if !keeps {
+                self.pull_in(id);
+            }
             self.walked(id, to);
         } else if to != from {
             s.motion = to;
@@ -611,6 +638,7 @@ impl Game {
             line.cast_under(now, &mut self.rng);
         }
         s.line = Some(line);
+        s.stood = (s.motion.x, s.motion.y);
         self.tell_around(id, &ServerMsg::Bobber { id, at: Some(at) });
         self.led_away(id, false);
         if back {
@@ -773,9 +801,22 @@ impl Game {
         }
     }
 
+    /// Tells the others that a pup writes, not more often than they need it.
+    fn on_writes(&mut self, id: u32, on: bool, now: u64) {
+        let Some(s) = self.players.get_mut(&id) else { return };
+        if if on { now < s.writes + WRITING_MS / 4 } else { s.writes == 0 } {
+            return;
+        }
+        s.writes = if on { now } else { 0 };
+        let (place, me) = (s.place, s.account);
+        self.tell_all(&ServerMsg::Writes { id, on }, |s| s.place == place && s.account != me);
+    }
+
     fn on_chat(&mut self, id: u32, text: &str, now: u64) {
         let text = clean_text(text, MAX_CHAT_CHARS);
         let Some(s) = self.players.get_mut(&id) else { return };
+        // A message ends the writing by itself.
+        s.writes = 0;
         if text.is_empty() {
             return;
         }
@@ -866,6 +907,8 @@ impl Game {
         self.tick_strays(now);
         self.tick_lines(now);
         self.tick_toys();
+        self.tick_play(now);
+        self.tick_rooms(now);
         self.tick_offers(now);
         self.tick_isles(now);
         self.tick_holds(now);
@@ -959,6 +1002,7 @@ fn secs(rng: &mut Rng, (lo, hi): (u32, u32)) -> u64 {
 mod tests {
     use super::*;
     use pup_shared::map::Map;
+    use pup_shared::map::CAST_GIVE;
     use pup_shared::proto::{Dir, Pose, VERSION};
     use pup_shared::reel::Swing;
     use tokio::sync::mpsc::{Receiver, channel};
@@ -1194,7 +1238,7 @@ mod tests {
     }
 
     #[test]
-    fn walking_is_checked_and_pulls_the_line_in() {
+    fn walking_is_checked_and_pulls_the_line_in_after_some_steps() {
         let mut g = game();
         let mut c = join(&mut g, "", "Rex", T0);
         c.read();
@@ -1211,8 +1255,14 @@ mod tests {
         let sit = Motion { pose: Pose::Sit, ..g.players[&c.id].motion };
         g.handle(c.id, ClientMsg::Move(sit), T0 + 400);
         assert!(g.players[&c.id].line.is_some(), "sitting down keeps the line out");
-        g.handle(c.id, ClientMsg::Move(Motion { x: sit.x + 4, ..sit }), T0 + 500);
-        assert!(g.players[&c.id].line.is_none());
+        // To and fro beside the float, for as long as the player likes.
+        for (n, y) in [4, 20, CAST_GIVE as u16, 9, 0, 15].into_iter().enumerate() {
+            g.handle(c.id, ClientMsg::Move(Motion { y: sit.y + y, ..sit }), T0 + 500 + n as u64 * 300);
+            assert_eq!(g.players[&c.id].motion.y, sit.y + y);
+            assert!(g.players[&c.id].line.is_some(), "{y} pixels away");
+        }
+        g.handle(c.id, ClientMsg::Move(Motion { y: sit.y + CAST_GIVE as u16 + 1, ..sit }), T0 + 2_500);
+        assert!(g.players[&c.id].line.is_none(), "nobody walks away with the line out");
     }
 
     #[test]
@@ -1296,6 +1346,32 @@ mod tests {
         assert_eq!(heard[0], ServerMsg::Chat { id: a.id, text: "haf 0".into() });
         g.handle(a.id, ClientMsg::Chat("again".into()), T0 + 5_000);
         assert_eq!(b.read().len(), 1);
+    }
+
+    #[test]
+    fn others_see_who_writes() {
+        let mut g = game();
+        let mut a = join(&mut g, "", "Rex", T0);
+        let mut b = join(&mut g, "", "Bára", T0);
+        a.read();
+        b.read();
+        let writes = |on| ServerMsg::Writes { id: a.id, on };
+        // Nobody stops who never began, and every key is not news.
+        g.handle(a.id, ClientMsg::Writes(false), T0);
+        for i in 0..20 {
+            g.handle(a.id, ClientMsg::Writes(true), T0 + i * 10);
+        }
+        assert_eq!(b.read(), [writes(true)]);
+        g.handle(a.id, ClientMsg::Writes(true), T0 + 2_500);
+        g.handle(a.id, ClientMsg::Writes(false), T0 + 2_600);
+        g.handle(a.id, ClientMsg::Writes(false), T0 + 2_700);
+        assert_eq!(b.read(), [writes(true), writes(false)]);
+        // After a message the next one can be seen at once.
+        g.handle(a.id, ClientMsg::Writes(true), T0 + 2_800);
+        g.handle(a.id, ClientMsg::Chat("haf".into()), T0 + 2_900);
+        g.handle(a.id, ClientMsg::Writes(true), T0 + 3_000);
+        assert_eq!(b.read(), [writes(true), ServerMsg::Chat { id: a.id, text: "haf".into() }, writes(true)]);
+        assert!(!a.read().iter().any(|m| matches!(m, ServerMsg::Writes { .. })), "the writer knows");
     }
 
     #[test]

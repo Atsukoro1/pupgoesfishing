@@ -18,6 +18,8 @@ float in one sky, and pups keep fishing on their own while their people work.
   the rarest fish that is missing and bites where the line is. What you write stands
   in a bubble over your pup. Something rare shows itself when it bites, and everybody
   near sees its light in the water.
+- With the line out a pup can still take a step or two beside where it cast, so a
+  key that is only touched does not end the fishing. Farther away the line comes in.
 - A common fish takes one hit to reel in, a legendary one five. Hits in the gold mend
   a snapped line, and after a good reel something rarer may take the line from the
   fish: the float goes under, and it takes one more.
@@ -35,7 +37,9 @@ float in one sky, and pups keep fishing on their own while their people work.
   of the others.
 - Click a pup to offer a high five, a kiss, a hug, a boop, a head pat or a
   dance. It happens when the other one agrees, also while both are fishing.
-- Small deeds bring titles that stand under the name of a pup. Whoever clicks a
+- Small deeds bring titles that stand under the name of a pup. Milestones
+  bring more: rare fish, shiny ones, kinds in the book, hugs, sticks and songs. The
+  tab "Me" shows how far the next ones are. Whoever clicks a
   pup also sees a line it says and three of its fish. All of it is chosen in
   "My pup", under "Me".
 - By the path south of the lake sleeps a giant pup with a garden on its back. It
@@ -54,7 +58,16 @@ float in one sky, and pups keep fishing on their own while their people work.
   hour, for rain, for a new hat and for the rarest fish in the book. In the tea house
   the cushions come with a cup of tea, and everybody on the islands hears whoever
   rings the bell of the tower.
-- Toys can be put down anywhere: chess, four in a row, a boombox, a ball, dice.
+- Toys can be put down anywhere: chess, four in a row, a boombox, a ball, dice, and
+  games for everybody around: a stick to fetch, a firefly to chase, mushrooms that
+  sing a longer song with every round, and a tub that blows bubbles.
+- A jukebox plays songs from YouTube. Its owner shares headphones, and whoever
+  wears them hears the same song at the same moment, anywhere in the world, and
+  can add links. The server only keeps the list and the time
+  (`crates/server/src/game/jukebox.rs`); every browser gets the song from YouTube
+  itself, and only while its player wears headphones.
+- Three dots over a pup show that it is writing, and up to three of its messages
+  stand above each other over its head.
 - Chat has voices: every pup speaks its messages in short notes that follow the
   vowels. Kind, pitch, speed and melody are set in the options.
 
@@ -129,7 +142,7 @@ the container.
 - `cargo test` runs all tests.
 - `cargo run --release -p pup-client --example preview` draws the art into
   `previews/`. Add `-- fish`, `shapes`, `pups`, `props`, `scenes`, `map`,
-  `toys`, `deeds`, `holds`, `whales`, `sleeper`, `bridges`, `depth`, `shops`, `harbour`,
+  `toys`, `play`, `deeds`, `holds`, `whales`, `sleeper`, `bridges`, `depth`, `shops`, `harbour`,
   `boats`, `lake` or `lakes` for one part. The examples `isle`, `home` and `garden`
   do the same for what is built on isles.
 - A fish is one row in `crates/shared/src/fish/` and needs no drawing if its

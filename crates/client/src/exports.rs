@@ -11,8 +11,9 @@ use crate::deeds;
 use crate::dice;
 use crate::scene::{WALKER, sample};
 use pup_shared::boat::BOAT_SLOT;
-use pup_shared::byname::{BYNAMES, MAX_SAYS_CHARS};
+use pup_shared::byname::{BYNAMES, MAX_SAYS_CHARS, is_milestone};
 use pup_shared::fish;
+use pup_shared::jukebox::{Juke, is_video};
 use pup_shared::isle::{CLIMATES, GROUPS, ISLE_SLOT, ITEMS, Item, LAND_SLOT, LEVELS, MAX_THINGS, MAX_TITLE_CHARS, Make, shows_fish};
 use pup_shared::look::{Look, MARK_COLORS, PARTS, SLOT_NAMES, SLOTS, Slot, items, part, presets, slot};
 use pup_shared::rules;
@@ -202,6 +203,12 @@ pub extern "C" fn say(len: usize) {
     page(|p| p.app.say(&text));
 }
 
+/// Somebody writes in the bubble over the own pup, or stopped.
+#[unsafe(no_mangle)]
+pub extern "C" fn writes(on: bool) {
+    page(|p| p.app.writes(on));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rename(len: usize) {
     let text = text(len);
@@ -346,6 +353,14 @@ pub extern "C" fn draw_deed(deed: u32, id: u32, age: i32, asked: u32) -> usize {
     })
 }
 
+/// The bynames that come next by counting, as JSON: [row, has, needs].
+#[unsafe(no_mangle)]
+pub extern "C" fn milestones() -> usize {
+    let next = page(|p| p.app.milestones());
+    let all: Vec<_> = next.iter().map(|m| format!("[{},{},{}]", m.0, m.1, m.2)).collect();
+    output(format!("[{}]", all.join(",")).as_bytes())
+}
+
 /// Puts a byname under the name, or 255 for none.
 #[unsafe(no_mangle)]
 pub extern "C" fn wear(row: u32) {
@@ -441,6 +456,44 @@ pub extern "C" fn toy_play(owner: u32, a: u32, b: u32, c: u32) {
     page(|p| p.app.act_on_toy(owner, Act::Play(a as u8, b as u8, c as u8)));
 }
 
+/// Whose jukebox a pup hears: the account of the owner, or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn listens(id: u32) -> u32 {
+    page(|p| p.app.listens_to(id))
+}
+
+/// Adds a song to the room, its number at YouTube from the shared buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn add_song(length: usize) {
+    if let Ok(video) = text(length).as_bytes().try_into()
+        && is_video(&video)
+    {
+        page(|p| p.app.juke(Juke::Add(video)));
+    }
+}
+
+/// What else can be done with headphones on: 0 takes a song out, 1 says how many
+/// seconds it takes, 2 that it does not play, 3 takes the headphones off, and 4
+/// takes them from the pup `n`.
+#[unsafe(no_mangle)]
+pub extern "C" fn juke(what: u32, n: u32, secs: u32) {
+    page(|p| {
+        p.app.juke(match what {
+            0 => Juke::Drop(n as u16),
+            1 => Juke::Long(n as u16, secs.min(u16::MAX as u32) as u16),
+            2 => Juke::Fails(n as u16),
+            3 => Juke::TakeOff,
+            _ => Juke::Out(n),
+        })
+    });
+}
+
+/// Takes the headphones that hang on a jukebox, without walking there first.
+#[unsafe(no_mangle)]
+pub extern "C" fn take_headphones(owner: u32) {
+    page(|p| p.app.act_on_toy(owner, Act::Touch));
+}
+
 /// Puts a tape into a boombox; a negative number turns it off.
 #[unsafe(no_mangle)]
 pub extern "C" fn toy_tape(owner: u32, tape: i32) {
@@ -521,7 +574,7 @@ pub extern "C" fn draw_toy(kind: u32) -> usize {
             game.play(column % FOUR_W as u8);
         }
     }
-    let now = Moment { clock: 0, age: 9.0, turned: 0.5 };
+    let now = Moment { clock: 0, age: 9.0, turned: 0.5, lit: None };
     picture(&art_toys::draw(&state, now))
 }
 
@@ -886,7 +939,7 @@ pub extern "C" fn catalog() -> usize {
     );
     let all = format!(
         "{{\"boatSlot\":{BOAT_SLOT},\"isle\":{isle},\"maxSays\":{MAX_SAYS_CHARS},\"bynames\":{},\"chapters\":{},\"deeds\":{},\"toys\":{},\"tapes\":{},\"voices\":{},\"toySize\":[{},{}],\"parts\":{},\"slots\":{},\"presets\":{},\"marks\":{},\"fish\":{},\"odds\":{},\"pup\":[{},{}],\"walker\":[{},{}],\"fishSize\":[{},{}]}}",
-        join(BYNAMES.iter().map(|b| format!("[{},{}]", json(b.text), json(b.hint))).collect()),
+        join(BYNAMES.iter().enumerate().map(|(n, b)| format!("[{},{},{}]", json(b.text), json(b.hint), is_milestone(n))).collect()),
         join(chapters.collect()),
         join(deeds.collect()),
         join(toys.collect()),

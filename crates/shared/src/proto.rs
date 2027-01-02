@@ -6,17 +6,20 @@ use crate::byname::{Earned, Profile, SHOWN, Shown};
 use crate::drift::Run;
 use crate::chess::{CHESS_BYTES, Chess};
 use crate::hold::is_hold;
+use crate::jukebox::{self, Juke, MAX_SONGS, Room};
 use crate::isle::{Edit, MAX_MANY, MAX_TILES, Thing};
 use crate::look::{LOOK_BYTES, Look};
 use crate::sleeper::{Does, Nap};
 use crate::together::DEEDS;
-use crate::toys::{self, Act, Board, FOUR_H, FOUR_W, Four, Outcome, Placed, State, TAPES, Table};
+use crate::toys::{self, Act, Board, FOUR_H, FOUR_W, Fly, Four, Outcome, Placed, SONG_LONGEST, SONG_NOTES, Song, State, TAPES, Table};
 use crate::voice::{VOICE_BYTES, Voice};
 
 /// Raise this whenever a message changes. Old clients are asked to reload.
-pub const VERSION: u8 = 15;
+pub const VERSION: u8 = 18;
 pub const MAX_NAME_CHARS: usize = 16;
 pub const MAX_CHAT_CHARS: usize = 160;
+/// Whoever was not heard writing for so long has stopped.
+pub const WRITING_MS: u64 = 6_000;
 /// Largest frame the server accepts from a browser.
 pub const MAX_CLIENT_FRAME: usize = 1024;
 /// Walking speed in pixels per second.
@@ -201,6 +204,10 @@ pub enum ClientMsg {
     Ashore,
     /// Scratches an ear of the sleeper for a moment, see `sleeper::SCRATCH_MS`.
     Scratch { ear: u8 },
+    /// Somebody writes a message, or stopped without sending it. Repeated while
+    /// it goes on, see `WRITING_MS`. What is written stays in the browser.
+    Writes(bool),
+    Juke(Juke),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,6 +243,8 @@ pub enum ServerMsg {
     Coins(u32),
     Owned { slot: u8, row: u8 },
     Chat { id: u32, text: String },
+    /// Another pup writes a message, or stopped.
+    Writes { id: u32, on: bool },
     Emote { id: u32, emote: u8 },
     Weather { raining: bool },
     /// A short message for this player only.
@@ -286,6 +295,13 @@ pub enum ServerMsg {
     Pulled(Motion),
     /// A pup earned a byname just now.
     Earned { id: u32, what: Earned },
+    /// How often a pup did something that leads to a byname, a row of the tallies.
+    Tally { row: u8, count: u32 },
+    /// A pup put the headphones of somebody's jukebox on, or took them off: `to`
+    /// is the account of the owner or 0.
+    Listens { id: u32, to: u32 },
+    /// What goes on in the headphones of the player, `None` without any.
+    Room(Option<Room>),
     /// What a pup shows of itself changed. A new smell follows from `Caught`.
     Profile { id: u32, profile: Profile },
     /// What is on a line now, as rarity and shadow, or that it got away. To its
@@ -338,6 +354,11 @@ impl Out {
     }
     fn u64(mut self, v: u64) -> Self {
         self.0.extend(v.to_le_bytes());
+        self
+    }
+    /// Bytes whose number both sides know.
+    fn raw(mut self, v: &[u8]) -> Self {
+        self.0.extend(v);
         self
     }
     fn str(self, v: &str) -> Self {
@@ -424,6 +445,20 @@ impl Out {
             }
             State::Ball => out,
             State::Boombox { tape } => out.maybe(*tape),
+            State::Stick { by, thrower } => out.u32(*by).u32(*thrower),
+            State::Bubbles { on } | State::Jukebox { on } => out.u8(*on as u8),
+            State::Song(s) => {
+                let out = out.u8(s.done).u8(s.over as u8).u8(s.best).u8(s.last).u32(s.by).u8(s.presses);
+                out.list(&s.notes, |o, n| o.u8(*n))
+            }
+            State::Firefly { fly, won, late } => {
+                let out = out.u32(*won).u8(*late);
+                match fly {
+                    Fly::Jar => out.u8(0),
+                    Fly::Free(x, y) => out.u8(1).u16(*x).u16(*y),
+                    Fly::On(id) => out.u8(2).u32(*id),
+                }
+            }
             State::Table(t) => {
                 let outcome = match t.outcome {
                     None => 0,
@@ -626,6 +661,28 @@ impl In<'_> {
             }
             toys::BALL => State::Ball,
             toys::BOOMBOX => State::Boombox { tape: self.maybe(TAPES.len())? },
+            toys::STICK => State::Stick { by: self.u32()?, thrower: self.u32()? },
+            toys::BUBBLES => State::Bubbles { on: self.bool()? },
+            toys::JUKEBOX => State::Jukebox { on: self.bool()? },
+            toys::SONG => {
+                let (done, over, best) = (self.u8()?, self.bool()?, self.u8()?);
+                let (last, by, presses) = (self.u8()?, self.u32()?, self.u8()?);
+                let notes = self.list(|r| r.u8().filter(|n| (*n as usize) < SONG_NOTES))?;
+                if notes.len() > SONG_LONGEST || done as usize > notes.len() || last as usize >= SONG_NOTES {
+                    return None;
+                }
+                State::Song(Song { notes, done, over, best, last, by, presses })
+            }
+            toys::FIREFLY => {
+                let (won, late) = (self.u32()?, self.u8().filter(|late| *late < 4)?);
+                let fly = match self.u8()? {
+                    0 => Fly::Jar,
+                    1 => Fly::Free(self.u16()?, self.u16()?),
+                    2 => Fly::On(self.u32()?),
+                    _ => return None,
+                };
+                State::Firefly { fly, won, late }
+            }
             kind @ (toys::FOUR | toys::CHESS) => {
                 let seats = [self.u32()?, self.u32()?];
                 let outcome = match self.u8()? {
@@ -706,6 +763,15 @@ impl ClientMsg {
             Self::Row { x, y, heading, rows } => Out::tag(31).u16(*x).u16(*y).u8(*heading).u8(*rows as u8),
             Self::Ashore => Out::tag(32),
             Self::Scratch { ear } => Out::tag(40).u8(*ear),
+            Self::Writes(on) => Out::tag(41).u8(*on as u8),
+            Self::Juke(juke) => match juke {
+                Juke::Add(video) => Out::tag(42).u8(0).raw(video),
+                Juke::Drop(n) => Out::tag(42).u8(1).u16(*n),
+                Juke::Long(n, secs) => Out::tag(42).u8(2).u16(*n).u16(*secs),
+                Juke::Fails(n) => Out::tag(42).u8(3).u16(*n),
+                Juke::TakeOff => Out::tag(42).u8(4),
+                Juke::Out(id) => Out::tag(42).u8(5).u32(*id),
+            },
         }
         .0
     }
@@ -753,6 +819,16 @@ impl ClientMsg {
             31 => Self::Row { x: r.u16()?, y: r.u16()?, heading: r.heading()?, rows: r.bool()? },
             32 => Self::Ashore,
             40 => Self::Scratch { ear: r.u8().filter(|ear| *ear < 2)? },
+            41 => Self::Writes(r.bool()?),
+            42 => Self::Juke(match r.u8()? {
+                0 => Juke::Add(r.bytes().filter(jukebox::is_video)?),
+                1 => Juke::Drop(r.u16()?),
+                2 => Juke::Long(r.u16()?, r.u16()?),
+                3 => Juke::Fails(r.u16()?),
+                4 => Juke::TakeOff,
+                5 => Juke::Out(r.u32()?),
+                _ => return None,
+            }),
             _ => return None,
         };
         r.end(msg)
@@ -799,6 +875,7 @@ impl ServerMsg {
             Self::Coins(n) => Out::tag(10).u32(*n),
             Self::Owned { slot, row } => Out::tag(11).u8(*slot).u8(*row),
             Self::Chat { id, text } => Out::tag(12).u32(*id).str(text),
+            Self::Writes { id, on } => Out::tag(51).u32(*id).u8(*on as u8),
             Self::Emote { id, emote } => Out::tag(13).u32(*id).u8(*emote),
             Self::Weather { raining } => Out::tag(14).u8(*raining as u8),
             Self::Notice(text) => Out::tag(15).str(text),
@@ -828,6 +905,16 @@ impl ServerMsg {
             Self::Freed { id, slipped } => Out::tag(28).u32(*id).u8(*slipped as u8),
             Self::Pulled(m) => Out::tag(29).motion(m),
             Self::Earned { id, what } => Out::tag(32).u32(*id).earned(what),
+            Self::Listens { id, to } => Out::tag(53).u32(*id).u32(*to),
+            Self::Room(None) => Out::tag(54).u8(0),
+            Self::Room(Some(room)) => Out::tag(54)
+                .u8(1)
+                .u32(room.owner)
+                .str(&room.name)
+                .u64(room.since)
+                .list(&room.songs, |o, s| o.u16(s.n).raw(&s.video).u32(s.who).str(&s.by))
+                .list(&room.pups, |o, (id, name)| o.u32(*id).str(name)),
+            Self::Tally { row, count } => Out::tag(52).u8(*row).u32(*count),
             Self::Profile { id, profile } => Out::tag(33).u32(*id).profile(profile),
             Self::Hooked { id, fish } => {
                 let (rarity, shadow) = fish.unwrap_or((u8::MAX, 0));
@@ -902,6 +989,7 @@ impl ServerMsg {
             10 => Self::Coins(r.u32()?),
             11 => Self::Owned { slot: r.u8()?, row: r.u8()? },
             12 => Self::Chat { id: r.u32()?, text: r.str()? },
+            51 => Self::Writes { id: r.u32()?, on: r.bool()? },
             13 => Self::Emote { id: r.u32()?, emote: r.u8()? },
             14 => Self::Weather { raining: r.bool()? },
             15 => Self::Notice(r.str()?),
@@ -934,6 +1022,22 @@ impl ServerMsg {
             28 => Self::Freed { id: r.u32()?, slipped: r.bool()? },
             29 => Self::Pulled(r.motion()?),
             32 => Self::Earned { id: r.u32()?, what: r.earned()? },
+            53 => Self::Listens { id: r.u32()?, to: r.u32()? },
+            54 => Self::Room(if r.bool()? {
+                Some(Room {
+                    owner: r.u32()?,
+                    name: r.str()?,
+                    since: r.u64()?,
+                    songs: r.list(|r| {
+                        Some(jukebox::Song { n: r.u16()?, video: r.bytes().filter(jukebox::is_video)?, who: r.u32()?, by: r.str()? })
+                    })
+                    .filter(|songs| songs.len() <= MAX_SONGS)?,
+                    pups: r.list(|r| Some((r.u32()?, r.str()?)))?,
+                })
+            } else {
+                None
+            }),
+            52 => Self::Tally { row: r.u8()?, count: r.u32()? },
             33 => Self::Profile { id: r.u32()?, profile: r.profile()? },
             34 => {
                 let (id, rarity, shadow) = (r.u32()?, r.u8()?, r.u8()?);
@@ -987,6 +1091,13 @@ mod tests {
             ClientMsg::Show(vec![700, 3, 999]),
             ClientMsg::Heard,
             ClientMsg::Ring,
+            ClientMsg::Writes(true),
+            ClientMsg::Juke(Juke::Add(*b"dQw4w9WgXcQ")),
+            ClientMsg::Juke(Juke::Drop(700)),
+            ClientMsg::Juke(Juke::Long(7, 213)),
+            ClientMsg::Juke(Juke::Fails(7)),
+            ClientMsg::Juke(Juke::TakeOff),
+            ClientMsg::Juke(Juke::Out(70_000)),
             ClientMsg::Rent,
             ClientMsg::Row { x: 1900, y: 1400, heading: 7, rows: true },
             ClientMsg::Ashore,
@@ -1046,6 +1157,12 @@ mod tests {
             }
             ServerMsg::Toy(Placed { owner: 5, x: 700, y: 800, state })
         })
+        .chain([
+            State::Stick { by: 5, thrower: 6 },
+            State::Song(Song { notes: vec![0, 3, 1], done: 2, over: true, best: 9, last: 3, by: 6, presses: 255 }),
+            State::Firefly { fly: Fly::Free(700, 801), won: 0, late: 3 },
+            State::Firefly { fly: Fly::On(6), won: 5, late: 1 },
+        ].map(|state| ServerMsg::Toy(Placed { owner: 5, x: 700, y: 800, state })))
     }
 
     fn server_messages() -> Vec<ServerMsg> {
@@ -1114,6 +1231,17 @@ mod tests {
             ServerMsg::Coins(12),
             ServerMsg::Owned { slot: 1, row: 1 },
             ServerMsg::Chat { id: 9, text: "haf".into() },
+            ServerMsg::Writes { id: 9, on: true },
+            ServerMsg::Tally { row: 3, count: 70_000 },
+            ServerMsg::Listens { id: 9, to: 70_000 },
+            ServerMsg::Room(None),
+            ServerMsg::Room(Some(Room {
+                owner: 70_000,
+                name: "Žofka".into(),
+                songs: vec![jukebox::Song { n: 3, video: *b"dQw4w9Wg_-Q", who: 5, by: "Rex".into() }],
+                since: u64::MAX / 3,
+                pups: vec![(9, "Rex".into())],
+            })),
             ServerMsg::Emote { id: 9, emote: 1 },
             ServerMsg::Offer { from: 9, to: 70_000, deed: 5 },
             ServerMsg::OfferOver { from: 9, to: 7 },

@@ -135,6 +135,8 @@ body:has(.hold, .ask) .how { visibility: hidden; }
 /* --- a phone on its side --- */
 
 @media (max-height: 520px) {
+  /* The isle is in the middle, so what to do is told above it. */
+  .how { position: fixed; top: calc(8px + var(--top)); bottom: auto; left: 180px; right: 10px; transform: none; max-width: calc(100vw - 200px); margin-inline: auto; }
   .planks { gap: 8px; padding: 14px calc(8px + var(--right)) calc(6px + var(--bottom)) calc(8px + var(--left)); }
   #workbench .tabs { flex-direction: row; gap: 0; margin: -32px 0 -4px; }
   #workbench .tabs button, #workbench .tabs button:active:not(:disabled), #workbench .tabs button[aria-pressed="true"] {

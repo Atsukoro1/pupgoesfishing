@@ -2,9 +2,10 @@
 
 use super::{Game, LineState};
 use pup_shared::hold::is_hold;
+use pup_shared::byname::TOGETHER;
 use pup_shared::proto::{Dir, Motion, Pose, ServerMsg};
 use pup_shared::toys::State;
-use pup_shared::together::{ASKERS, CAGE, CHANGE_MS, DANCE, OFFER_MS, PAUSE_MS, RIDE, in_reach, spot_beside};
+use pup_shared::together::{ASKERS, CAGE, CHANGE_MS, DANCE, OFFER_MS, LISTEN, PAUSE_MS, RIDE, in_reach, spot_beside};
 
 pub(super) struct Offer {
     pub to: u32,
@@ -61,6 +62,13 @@ impl Game {
     /// What is in the way of a deed, besides the will of the other pup.
     fn cannot(&self, id: u32, to: u32, deed: u8) -> Option<&'static str> {
         let (from, other) = (self.spot_of(id)?, self.spot_of(to)?);
+        if deed == LISTEN {
+            return match self.listens_to(id) {
+                0 => Some("You need a jukebox for that, or the headphones of somebody else."),
+                room if room == self.listens_to(to) => Some("They hear it already."),
+                _ => None,
+            };
+        }
         // Nobody else than the asker walks over, and out of a cage nobody can.
         if self.caged(id) && spot_beside(from, other, true, |_, _| true) != Some(from) {
             return Some("You cannot get that close from inside the cage.");
@@ -83,6 +91,15 @@ impl Game {
         }
         let (Some(asker), Some(other)) = (self.spot_of(from), self.spot_of(id)) else { return };
         let Some(place) = self.together_in(from, id) else { return };
+        // That is done in passing, even with a fish on the line.
+        if deed == LISTEN {
+            self.end_offer(from);
+            if let Some(why) = self.cannot(from, id, deed) {
+                return self.notice(from, why);
+            }
+            self.share_headphones(from, id);
+            return [from, id].into_iter().for_each(|pup| self.count(pup, TOGETHER, None, now));
+        }
         let reeling = |id: u32| {
             let line = self.players.get(&id).and_then(|s| s.line.as_ref());
             line.is_some_and(|l| matches!(l.state, LineState::Reeling { .. }))
@@ -122,6 +139,7 @@ impl Game {
             let dir = if spot.0 < other.0 { Dir::Right } else { Dir::Left };
             s.motion = Motion { x: spot.0 as u16, y: spot.1 as u16, dir, pose: Pose::Stand };
             let motion = s.motion;
+            s.stood = (motion.x, motion.y);
             // A few steps to the side do not end the fishing.
             let line = s.line.as_ref().map(|l| (l.at.0 as i32, l.at.1 as i32));
             if line.is_some_and(|at| self.places.map(place).cast_zone(spot, at).is_none()) {
@@ -131,6 +149,7 @@ impl Game {
         }
         let Some(at) = self.players.get(&from).map(|s| s.motion) else { return };
         self.tell(place, &ServerMsg::Together { a: from, b: id, deed, at });
+        [from, id].into_iter().for_each(|pup| self.count(pup, TOGETHER, None, now));
         if is_hold(deed) {
             self.begin_hold(id, from, deed);
         } else if deed == DANCE {

@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="plank.css">
 <link rel="stylesheet" href="creator.css">
 <link rel="stylesheet" href="toys.css">
+<link rel="stylesheet" href="jukebox.css">
 <link rel="stylesheet" href="book.css">
 <link rel="stylesheet" href="isles.css">
 <link rel="stylesheet" href="build.css">
@@ -29,6 +30,7 @@
     <ol id="chatlog" aria-live="polite"></ol>
     <button type="button" class="chip2" id="newer" hidden>New messages</button>
   </div>
+  <section id="jukebox" aria-label="Jukebox" hidden></section>
   <div id="asks"></div>
   <div id="holds"></div>
   <p id="call" role="status"></p>
@@ -46,7 +48,7 @@
 
 <form id="speech" autocomplete="off">
   <div>
-    <input id="say" maxlength="160" placeholder="Say something" aria-label="Say something" enterkeyhint="send">
+    <textarea id="say" rows="1" maxlength="160" placeholder="Say something" aria-label="Say something" enterkeyhint="send" spellcheck="false"></textarea>
     <button class="tool main" id="send" aria-label="Send" hidden><i class="icon" data-icon="talk"></i></button>
   </div>
   <div id="emotebar"></div>

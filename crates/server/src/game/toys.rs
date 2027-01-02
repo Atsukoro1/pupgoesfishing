@@ -5,7 +5,7 @@ use super::Game;
 use pup_shared::map::Map;
 use pup_shared::proto::{Dir, Motion, Pose, ServerMsg};
 use pup_shared::room::of_place;
-use pup_shared::toys::{Act, EMPTY, Outcome, Placed, State, TOY_SLOT};
+use pup_shared::toys::{Act, EMPTY, JUKEBOX, Outcome, Placed, State, TOY_SLOT};
 
 /// No two toys lie closer together than this.
 const APART: i32 = 30;
@@ -20,9 +20,11 @@ pub struct Out {
     pub toy: Placed,
     /// The place where it is, as in `Session`.
     pub place: u32,
-    speed: (f32, f32),
-    /// The exact place of a ball, which moves by parts of a pixel.
-    at: (f32, f32),
+    pub(super) speed: (f32, f32),
+    /// The exact place of a ball, which moves by parts of a pixel, and of
+    /// whatever somebody carries.
+    pub(super) at: (f32, f32),
+    pub(super) game: super::play::Timing,
 }
 
 impl Out {
@@ -34,7 +36,7 @@ impl Out {
     }
 
     /// Rolls on and bounces off whatever a pup could not walk through.
-    fn roll(&mut self, map: &Map) {
+    pub(super) fn roll(&mut self, map: &Map) {
         let steps = (self.speed.0.abs().max(self.speed.1.abs()) / 3.0).ceil().max(1.0);
         for _ in 0..steps as i32 {
             let (dx, dy) = (self.speed.0 / steps, self.speed.1 / steps);
@@ -58,7 +60,7 @@ impl Out {
     }
 }
 
-fn ahead(dir: Dir) -> (f32, f32) {
+pub(super) fn ahead(dir: Dir) -> (f32, f32) {
     match dir {
         Dir::Up => (0.0, -1.0),
         Dir::Down => (0.0, 1.0),
@@ -101,17 +103,21 @@ fn spot(map: &Map, others: &[&Placed], owner: u32, me: Motion, state: State) -> 
 }
 
 impl Game {
-    fn show_toy(&mut self, owner: u32) {
+    pub(super) fn show_toy(&mut self, owner: u32) {
         if let Some(out) = self.toys.get(&owner) {
             let (place, msg) = (out.place, ServerMsg::Toy(out.toy.clone()));
             self.tell(place, &msg);
         }
     }
 
-    pub(super) fn on_put_toy(&mut self, id: u32, kind: u8) {
+    pub(super) fn on_put_toy(&mut self, id: u32, kind: u8, now: u64) {
         // The floor of a shop is for paws.
         let Some(s) = self.players.get(&id).filter(|s| of_place(s.place).is_none()) else { return };
-        let Some(state) = State::new(kind) else { return };
+        let Some(mut state) = State::new(kind) else { return };
+        // A stick is taken out with the mouth.
+        if let State::Stick { by, .. } = &mut state {
+            *by = id;
+        }
         if !s.owned.contains(&(TOY_SLOT, kind)) {
             return;
         }
@@ -122,8 +128,13 @@ impl Game {
         match spot(self.places.map(place), &self.toys_in(place), id, s.motion, state) {
             Some(toy) => {
                 let at = (toy.x as f32, toy.y as f32);
-                self.toys.insert(id, Out { toy, place, speed: (0.0, 0.0), at });
+                self.toys.insert(id, Out { toy, place, speed: (0.0, 0.0), at, game: Default::default() });
                 self.show_toy(id);
+                if kind == JUKEBOX {
+                    self.open_room(id, now);
+                } else {
+                    self.close_room(id);
+                }
             }
             None => self.notice(id, "There is no room for it here. Try a more open place."),
         }
@@ -135,7 +146,7 @@ impl Game {
         }
     }
 
-    pub(super) fn on_use_toy(&mut self, id: u32, owner: u32, act: Act) {
+    pub(super) fn on_use_toy(&mut self, id: u32, owner: u32, act: Act, now: u64) {
         let Some(s) = self.players.get(&id) else { return };
         let me = s.motion;
         if self.boat_of(id).is_some() {
@@ -143,7 +154,7 @@ impl Game {
         }
         // Toys in other places are out of reach, whatever the browser says.
         let Some(out) = self.toys.get(&owner).filter(|out| out.place == s.place) else { return };
-        let near = out.toy.near((me.x as i32, me.y as i32));
+        let near = out.toy.near((me.x as i32, me.y as i32)) || out.toy.state.holder() == Some(id);
         if !near && act != Act::Rise {
             return self.notice(id, "Go a little closer first.");
         }
@@ -183,10 +194,26 @@ impl Game {
                 seat.is_some()
             }
             (State::Table(_), Act::Rise) => return self.rise(id),
+            (State::Bubbles { on }, Act::Touch) => {
+                *on = !*on;
+                true
+            }
+            (State::Jukebox { .. }, Act::Touch) => return self.take_headphones(id, owner),
+            (State::Stick { .. }, Act::Touch) => out.touch_stick(id, me, now),
+            (State::Firefly { .. }, Act::Touch) => out.open_jar(&mut self.rng, now),
+            (State::Song(_), Act::Touch) => out.sing(None, id, &mut self.rng, now),
+            (State::Song(_), Act::Play(note, ..)) => out.sing(Some(note), id, &mut self.rng, now),
             _ => false,
+        };
+        let sung = match &out.toy.state {
+            State::Song(song) if changed => song.sung(),
+            _ => None,
         };
         if changed {
             self.show_toy(owner);
+        }
+        if sung.is_some() {
+            self.count(id, pup_shared::byname::SONG, sung, now);
         }
     }
 

@@ -5,8 +5,9 @@
 use super::super::tests::{Client, T0, code_of, join};
 use super::super::{Db, TICK_MS};
 use super::*;
+use pup_shared::jukebox::Juke;
 use pup_shared::isle::{AREA, CLIMATES, CORNER, ITEMS, LEVELS, NO_WALL, WALLS};
-use pup_shared::map::{Prop, Tile};
+use pup_shared::map::{Prop, Tile, keeps_line};
 use pup_shared::proto::{ClientMsg, Dir, Goal, LogEntry, Player};
 use pup_shared::rng::Rng;
 use pup_shared::room::place_of;
@@ -104,6 +105,25 @@ impl View {
             ServerMsg::Chat { id, .. } | ServerMsg::Emote { id, .. } => {
                 self.pup(id);
                 "chat"
+            }
+            ServerMsg::Tally { row, count } => {
+                assert!((row as usize) < pup_shared::byname::TALLIES && count > 0);
+                "tally"
+            }
+            ServerMsg::Listens { id, .. } => {
+                self.pup(id);
+                "listens"
+            }
+            ServerMsg::Room(room) => {
+                if let Some(room) = room {
+                    assert!(room.pups.iter().any(|(id, _)| *id == self.me), "only listeners hear of it");
+                }
+                "room"
+            }
+            ServerMsg::Writes { id, .. } => {
+                assert_ne!(id, self.me, "nobody is told what they do themselves");
+                self.pup(id);
+                "writes"
             }
             ServerMsg::Toy(toy) => {
                 self.pup(toy.owner);
@@ -442,7 +462,14 @@ impl Storm {
             42 => ClientMsg::Free(held.unwrap_or_else(|| self.some_id())),
             34 | 35 => self.cast(n),
             36 => [ClientMsg::PullIn, ClientMsg::StartReel, ClientMsg::Tap { t_ms: 300 }][self.below(3)].clone(),
-            37 => ClientMsg::Chat("haf".into()),
+            37 => [ClientMsg::Chat("haf".into()), ClientMsg::Writes(true), ClientMsg::Writes(false)][self.below(3)].clone(),
+            38 if self.below(2) == 0 => ClientMsg::Juke(match self.below(6) {
+                0 | 1 => Juke::Add([b'a'; 11]),
+                2 => Juke::Drop(self.rng.below(5) as u16),
+                3 => Juke::Long(self.rng.below(5) as u16, 1),
+                4 => Juke::TakeOff,
+                _ => Juke::Out(self.some_id()),
+            }),
             38 => ClientMsg::Emote(self.rng.below(9) as u8),
             _ => match self.below(3) {
                 0 => ClientMsg::Buy { slot: LAND_SLOT, row: self.rng.below(LEVELS.len() as u32) as u8 },
@@ -569,7 +596,9 @@ impl Storm {
             let sent_away = |home: &Home| home.trust(s.who()) == Trust::Away;
             assert!(!g.places.isles.get(&s.place).is_some_and(sent_away), "{} was sent away and is still there", s.name);
             if let Some(line) = &s.line {
-                assert_eq!(map.cast_zone(at, (line.at.0 as i32, line.at.1 as i32)), Some(line.zone));
+                assert!(keeps_line(s.stood, (s.motion.x, s.motion.y)), "{} went away with the line out", s.name);
+                let stood = (s.stood.0 as i32, s.stood.1 as i32);
+                assert_eq!(map.cast_zone(stood, (line.at.0 as i32, line.at.1 as i32)), Some(line.zone));
             }
         }
         for (owner, out) in &g.toys {
@@ -600,7 +629,10 @@ impl Storm {
 #[test]
 fn everybody_knows_their_own_place_and_no_other() {
     let mut seen = Seen::new();
-    for seed in 1..=6 {
+    // More of them with STORMS=from-to.
+    let range = std::env::var("STORMS").ok();
+    let (first, last) = range.as_deref().and_then(|r| r.split_once('-')).unwrap_or(("1", "6"));
+    for seed in first.parse().unwrap()..=last.parse().unwrap() {
         let mut storm = Storm::new(seed);
         for _ in 0..8 {
             for _ in 0..1000 {
@@ -617,7 +649,7 @@ fn everybody_knows_their_own_place_and_no_other() {
         ("visit", 300), ("shop", 40), ("built", 200), ("laid", 400), ("not built", 1000), ("door", 25), ("built by a guest", 500),
         ("grown", 5), ("may build", 40),
         ("leashed", 5), ("caged", 3), ("freed", 8), ("pulled", 15), ("toy", 100), ("offer", 50), ("together", 10), ("caught", 5), ("bobber", 100), ("back", 50), 
-        ("invited", 20), ("isles", 100), ("chat", 300), ("moved", 1000), ("left", 300),
+        ("invited", 20), ("isles", 100), ("chat", 300), ("writes", 50), ("moved", 1000), ("left", 300),
     ];
     for (name, least) in often {
         assert!(seen.get(name).is_some_and(|n| *n >= least), "{name} hardly ever happened: {seen:?}");

@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- YouTube plays hardly any music on pages whose address is only a number, such
+     as http://127.0.0.1:8080. There jukebox.js puts its frame into this page,
+     which it opens as http://localhost:8080. Messages are passed on both ways. -->
+<html lang="en">
+<meta charset="utf-8">
+<title>Jukebox</title>
+<style>body { margin: 0; overflow: hidden; background: #2a2232; } iframe { display: block; width: 100vw; height: 100vh; border: 0; }</style>
+<script type="module">
+const HOST = "https://www.youtube-nocookie.com";
+const ABOVE = `http://127.0.0.1:${location.port}`;
+const src = decodeURIComponent(location.hash.slice(1));
+if (src.startsWith(`${HOST}/embed/`)) {
+  const frame = document.createElement("iframe");
+  Object.assign(frame, { title: "The song that plays", allow: "autoplay; encrypted-media", referrerPolicy: "strict-origin-when-cross-origin", src });
+  document.body.append(frame);
+  let there = false;
+  frame.addEventListener("load", () => { there = true; });
+  addEventListener("message", ({ origin, source, data }) => {
+    if (origin === HOST && source === frame.contentWindow) parent.postMessage(data, ABOVE);
+    else if (origin === ABOVE && source === parent && there) frame.contentWindow.postMessage(data, HOST);
+  });
+}
+</script>
+</html>

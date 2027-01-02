@@ -1,4 +1,5 @@
-//! Things to take out anywhere: a boombox, a ball and games for two. A pup has
+//! Things to take out anywhere: a boombox, a ball, games for two, and games for
+//! everybody who is around. A pup has
 //! at most one of its toys out at a time, and everybody may use it.
 
 use crate::chess::{Chess, End};
@@ -17,6 +18,11 @@ pub const BALL: u8 = 1;
 pub const FOUR: u8 = 2;
 pub const BOOMBOX: u8 = 3;
 pub const CHESS: u8 = 4;
+pub const STICK: u8 = 5;
+pub const BUBBLES: u8 = 6;
+pub const SONG: u8 = 7;
+pub const FIREFLY: u8 = 8;
+pub const JUKEBOX: u8 = 9;
 
 pub struct Toy {
     pub name: &'static str,
@@ -24,13 +30,102 @@ pub struct Toy {
     pub about: &'static str,
 }
 
-pub static TOYS: [Toy; 5] = [
+pub static TOYS: [Toy; 10] = [
     Toy { name: "Dice", price: 80, about: "Roll two dice. Everybody near sees what falls." },
     Toy { name: "Ball", price: 150, about: "Run into it or click it, and off it goes." },
     Toy { name: "Four in a row", price: 250, about: "A quick game for two pups." },
     Toy { name: "Boombox", price: 450, about: "Four tapes. Everybody near hears the music." },
     Toy { name: "Chess board", price: 600, about: "The real game with all its rules, for two pups." },
+    Toy { name: "Stick", price: 40, about: "Throw it. The first pup there brings it back." },
+    Toy { name: "Bubble tub", price: 200, about: "Bubbles for everybody. Run into them!" },
+    Toy { name: "Singing mushrooms", price: 350, about: "Sing after them. With every round the song grows." },
+    Toy { name: "Firefly jar", price: 500, about: "Chase the firefly. Who has it when it falls asleep wins." },
+    Toy { name: "Jukebox", price: 300, about: "Play songs from YouTube, and share your headphones." },
 ];
+
+/// How long a firefly is awake.
+pub const FIREFLY_MS: u64 = 50_000;
+
+/// Where the firefly is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fly {
+    Jar,
+    Free(u16, u16),
+    /// On the head of a pup.
+    On(u32),
+}
+
+/// There are so many mushrooms, each with a note of its own.
+pub const SONG_NOTES: usize = 4;
+pub const SONG_LONGEST: usize = 24;
+/// Before the mushrooms begin to sing.
+pub const SONG_REST_MS: u64 = 900;
+
+/// From one note to the next. Long songs are a little faster.
+pub fn beat_ms(notes: usize) -> u64 {
+    540 - (notes as u64 * 14).min(200)
+}
+
+/// How long the mushrooms take to sing a song.
+pub fn sings_ms(notes: usize) -> u64 {
+    SONG_REST_MS + notes as u64 * beat_ms(notes)
+}
+
+/// The mushrooms sing, and everybody near sings after them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Song {
+    pub notes: Vec<u8>,
+    /// So many of them were sung after them.
+    pub done: u8,
+    /// Somebody was wrong, or it cannot get any longer.
+    pub over: bool,
+    /// The longest song so far.
+    pub best: u8,
+    /// The last press and who it was. `presses` counts, so that the same note is
+    /// noticed twice.
+    pub last: u8,
+    pub by: u32,
+    pub presses: u8,
+}
+
+impl Song {
+    pub fn is_on(&self) -> bool {
+        !self.over && !self.notes.is_empty()
+    }
+
+    pub fn begin(&mut self, note: u8) {
+        *self = Song { notes: vec![note], best: self.best, presses: self.presses, ..Song::default() };
+    }
+
+    /// How many notes were just sung to the end, if the last press did that.
+    pub fn sung(&self) -> Option<u32> {
+        match self.notes.len() {
+            _ if self.presses == 0 => None,
+            n if self.done == 0 && !self.over && n > 1 => Some(n as u32 - 1),
+            n if self.done as usize == n => Some(n as u32),
+            _ => None,
+        }
+    }
+
+    /// `next` comes after the song if this was its last note.
+    pub fn press(&mut self, note: u8, by: u32, next: u8) {
+        (self.last, self.by, self.presses) = (note, by, self.presses.wrapping_add(1));
+        if self.notes.get(self.done as usize) != Some(&note) {
+            self.over = true;
+            return;
+        }
+        self.done += 1;
+        if self.done as usize == self.notes.len() {
+            self.best = self.best.max(self.done);
+            if self.notes.len() == SONG_LONGEST {
+                self.over = true;
+            } else {
+                self.notes.push(next);
+                self.done = 0;
+            }
+        }
+    }
+}
 
 /// What the boombox plays. The music is written in `web/tapes.js`.
 pub const TAPES: [&str; 4] = ["Puddle jumper", "Night drive", "Porch waltz", "Rainy window"];
@@ -198,6 +293,14 @@ pub enum State {
     Ball,
     Boombox { tape: Option<u8> },
     Table(Table),
+    /// In whose mouth it is, and who threw it last.
+    Stick { by: u32, thrower: u32 },
+    Bubbles { on: bool },
+    Song(Song),
+    /// `won` is the last winner. `late` goes from 0 to 3 as it gets tired.
+    Firefly { fly: Fly, won: u32, late: u8 },
+    /// Whether a song plays, see `jukebox`.
+    Jukebox { on: bool },
 }
 
 impl State {
@@ -208,8 +311,21 @@ impl State {
             FOUR => State::Table(Table::new(Board::Four(Four::default()))),
             BOOMBOX => State::Boombox { tape: Some(0) },
             CHESS => State::Table(Table::new(Board::Chess(Box::default()))),
+            STICK => State::Stick { by: EMPTY, thrower: EMPTY },
+            BUBBLES => State::Bubbles { on: true },
+            SONG => State::Song(Song::default()),
+            JUKEBOX => State::Jukebox { on: false },
+            FIREFLY => State::Firefly { fly: Fly::Jar, won: EMPTY, late: 0 },
             _ => return None,
         })
+    }
+
+    /// The pup that carries it about.
+    pub fn holder(&self) -> Option<u32> {
+        match self {
+            State::Stick { by, .. } => Some(*by).filter(|by| *by != EMPTY),
+            _ => None,
+        }
     }
 
     pub fn kind(&self) -> u8 {
@@ -219,6 +335,11 @@ impl State {
             State::Boombox { .. } => BOOMBOX,
             State::Table(Table { board: Board::Four(_), .. }) => FOUR,
             State::Table(Table { board: Board::Chess(_), .. }) => CHESS,
+            State::Stick { .. } => STICK,
+            State::Bubbles { .. } => BUBBLES,
+            State::Song(_) => SONG,
+            State::Firefly { .. } => FIREFLY,
+            State::Jukebox { .. } => JUKEBOX,
         }
     }
 }
@@ -248,13 +369,14 @@ impl Placed {
 /// What a pup does with a toy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
-    /// Rolls the dice or kicks the ball.
+    /// Rolls the dice, kicks the ball, takes or throws the stick, opens the jar,
+    /// or asks for a song.
     Touch,
     /// Puts a tape in; `None` turns the boombox off.
     Tape(Option<u8>),
     Sit(u8),
     Rise,
-    /// A column, or two squares and what a pawn becomes.
+    /// A column, a mushroom, or two squares and what a pawn becomes.
     Play(u8, u8, u8),
     /// Starts again when the game is over or nobody sits on the other side.
     Restart,

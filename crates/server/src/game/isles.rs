@@ -288,9 +288,10 @@ impl Game {
                 let (x, y) = nearest(map, at).unwrap_or(map.spawn);
                 s.motion = Motion { x: x as u16, y: y as u16, pose: Pose::Stand, ..s.motion };
                 s.moved = true;
+                s.stood = (s.motion.x, s.motion.y);
                 moved.push((*id, s.motion));
             }
-            let from = (s.motion.x as i32, s.motion.y as i32);
+            let from = (s.stood.0 as i32, s.stood.1 as i32);
             if let Some(line) = &mut s.line {
                 match map.cast_zone(from, (line.at.0 as i32, line.at.1 as i32)) {
                     Some(zone) => line.zone = zone,

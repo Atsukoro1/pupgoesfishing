@@ -21,6 +21,15 @@ pub const W: i32 = 158;
 pub const H: i32 = 142;
 /// How far a line can be cast, in pixels.
 pub const CAST_RANGE: i32 = 88;
+/// How far from where it cast a pup can step without pulling the line in. A
+/// key that is only touched must not end the fishing.
+pub const CAST_GIVE: i32 = 24;
+
+/// Whether the line of a pup that cast at `stood` stays out when it is at `at`.
+pub fn keeps_line(stood: (u16, u16), at: (u16, u16)) -> bool {
+    let (dx, dy) = (stood.0 as i32 - at.0 as i32, stood.1 as i32 - at.1 as i32);
+    dx.abs().max(dy.abs()) <= CAST_GIVE && dx * dx + dy * dy <= CAST_GIVE * CAST_GIVE
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tile {

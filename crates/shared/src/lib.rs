@@ -7,6 +7,7 @@ pub mod chess;
 pub mod drift;
 pub mod fish;
 pub mod hold;
+pub mod jukebox;
 pub mod isle;
 pub mod look;
 pub mod map;

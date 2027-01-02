@@ -26,6 +26,7 @@ const COLORS = {
 };
 
 const ICONS = {
+  phones: "............/...kkkkkk.../..kvvvvvvk../.kvkkkkkkvk./.kvk....kvk./kkvk....kvkk/krrk....krrk/krrk....krrk/krrk....krrk/krrk....krrk/.kk......kk./............",
   leash: "............/..kkkk....../.krrrrk...../krrkkrrk..../krk..krk..../krrkkrrk..../.krrrrk...../..kkrrk.kkk./....krrkyyyk/.....krkykyk/......kkyyyk/........kkk.",
   cage: "............/.....kk...../...kkyykk.../..kywkkwyk../.kykwkkwkyk./.kyyyyyyyok./.kykwkkwkok./.kykwkkwkok./.kykwkkwkok./.kyyyrryyok./.kooorroook./..kkkkkkkk..",
   search: "..kkkk....../.kwwwwk...../kwllllwk..../kwllllwk..../kwllllwk..../kwllllwk..../.kwwwwkk..../..kkkktkk.../......kttk../.......kttk./........kttk/.........kk.",
@@ -82,6 +83,7 @@ const ICONS = {
   check: "............/.........kk./........kwwk/.......kwwwk/.kk...kwwwk./kwwk.kwwwk../kwwwkwwwk.../.kwwwwwk..../..kwwwk...../...kwk....../....k......./............",
   letter: "............/............/.kkkkkkkkkk./kwkwwwwwwkwk/kwwkwwwwkwwk/kwwwkkkkwwwk/kwwwkrrkwwwk/kwwwwrrwwwwk/kwwwwwwwwwwk/.kkkkkkkkkk./............/............",
   twins: "............/.kkkkkkk..../.kwwwwwk..../.kwssswk..../.kwwkkkkkkk./.kwskwwwwwk./.kwwkwssswk./.kkkkwwwwwk./....kwssswk./....kwwwwwk./....kkkkkkk./............",
+  keys: "............/............/.kkkkkkkkkk./kwwwwwwwwwwk/kwkwkwkwkwwk/kwwwwwwwwwwk/kwkwkwkwkwwk/kwwwwwwwwwwk/kwwkkkkkkwwk/kwwwwwwwwwwk/.kkkkkkkkkk./............",
   key: "............/..kkkk....../.kyyyyk...../kyykkyyk..../kyk..kykkkkk/kyk..kyyyyyk/kyykkyykyoyk/.koyyokkokok/..kkkk..k.k./............/............/............",
   builder: ".kkkk......./kyyyyk.kkkk./kykkykksswsk/kyk.kykssssk/kyk.kykkssk./kykkyk.kttk./kyyyyk.kttk./.kyyk..kttk./.kyykk.kttk./.kyyyk.kttk./.kyokk.kttk./..kk....kk..",
   brush1: ".kkkkkkkkkk./kwwwwwwwwwwk/kwllwllwllwk/kwllwllwllwk/kwwwwwwwwwwk/kwllwggwllwk/kwllwGGwllwk/kwwwwwwwwwwk/kwllwllwllwk/kwllwllwllwk/kwwwwwwwwwwk/.kkkkkkkkkk.",

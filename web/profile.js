@@ -2,7 +2,7 @@
 // three best fish. This is the player's own; the "Me" tab of the creator is
 // built here as well. In the Rust code a title is called a byname.
 
-import { catalog, fishPicture, pup, put } from "./wasm.js";
+import { catalog, fishPicture, pup, put, text } from "./wasm.js";
 import { el, icon, length, refill, toast } from "./dom.js";
 import { online, pump } from "./net.js";
 
@@ -116,16 +116,20 @@ const when = ({ ms, friend }) => [
 
 /** What could be earned next. It stays the same for the day. */
 function riddle() {
-  const open = catalog.bynames.map(([, hint], row) => ({ hint, row })).filter(({ hint, row }) => hint && !mine.has(row));
+  const open = catalog.bynames.map(([, hint, counts], row) => ({ hint: !counts && hint, row })).filter(({ hint, row }) => hint && !mine.has(row));
   return open[Math.floor(Date.now() / 86_400_000) % open.length]?.hint;
 }
+
+/** So many titles that come by counting are shown. */
+const AHEAD = 6;
 
 const list = el("div.aboutme");
 
 function draw() {
-  const plank = (row, text, note) => el("button.slot.choice.mytitle", {
+  const plank = (row, name, note) => el("button.slot.choice.mytitle", {
     type: "button", "aria-pressed": own.byname === row, "data-key": `title ${row}`, onclick: () => wear(row),
-  }, el("span", {}, text), note && el("small", {}, note));
+  }, el("span", {}, name), note && el("small", {}, note));
+  const next = JSON.parse(text(pup.milestones())).slice(0, AHEAD);
   const hint = riddle();
   refill(list,
     own.shows.length > 0 && el("div.trophies", {}, own.shows.map((fish) => fishButton(fish, () => openFish(fish[0]))),
@@ -133,6 +137,9 @@ function draw() {
     mine.size > 0 && el("div.mytitles", {},
       [...mine].reverse().map(([row, it]) => plank(row, textOf(row), own.byname === row && when(it))),
       plank(NONE, "No title")),
+    next.length > 0 && el("div.ahead", {}, el("h3", {}, "Titles ahead"), next.map(([row, has, needs]) => el("div.milestone", {},
+      el("b", {}, textOf(row)), el("small", {}, catalog.bynames[row][1], el("span", {}, `${has} / ${needs}`)),
+      el("i.way", { style: `--done: ${has / needs}` })))),
     hint && el("p.riddle", {}, mine.size ? "Another title: " : "Your first fish brings your first title. Another one: ", el("i", {}, hint)));
 }
 watch(() => {

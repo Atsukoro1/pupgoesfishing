@@ -123,6 +123,33 @@ pub struct ToyView {
     pub shadow: i32,
     /// Notes rise from it.
     pub music: bool,
+    /// The firefly, while it is out of its jar.
+    pub spark: Option<SparkView>,
+    pub bubbles: Vec<BubbleView>,
+    /// Something of it that glows, from its foot, and the colour.
+    pub glows: Option<((i32, i32), u32)>,
+}
+
+/// The firefly that pups run after.
+#[derive(Clone, Copy)]
+pub struct SparkView {
+    pub x: i32,
+    pub y: i32,
+    /// Pixels above the ground.
+    pub up: i32,
+    pub bright: f32,
+}
+
+/// A bubble over the ground at `x` and `y`.
+#[derive(Clone, Copy)]
+pub struct BubbleView {
+    pub x: i32,
+    pub y: i32,
+    pub up: i32,
+    pub size: i32,
+    pub tint: u32,
+    /// From 0 to 1 while it bursts.
+    pub burst: f32,
 }
 
 /// Whoever and whatever moves about, for drawing from back to front.
@@ -493,6 +520,7 @@ impl Scene {
         self.mood.lay(&mut self.frame, cam, view, &hour, &self.place.ground, &self.backdrop, &self.glow);
         self.draw_rain(cam, view);
         self.draw_notes(cam, view, toys);
+        self.draw_sparks(cam, view, toys);
         self.cut_walkers();
         self.draw_plan(cam, view);
         self.draw_overhead(cam, view, pups);
@@ -995,15 +1023,14 @@ impl Scene {
                 self.ring(cam, at.0, at.1 + 1, 2.0 + t * reach, ((1.0 - t) * 190.0) as i32);
             }
         }
-        let drops = (view.rain * 90.0) as i32;
+        let drops = (view.rain * 46.0) as i32;
         for n in 0..drops {
             let life = 900;
             let turn = view.clock as i32 / life + n;
             let t = ((view.clock as i32 + n * 71) % life) as f32 / life as f32;
             let r = hash(n, turn, 97) as i32 & 0xFF_FFFF;
             let (x, y) = (cam.0 + r % self.frame.w, cam.1 + r / 700 % self.frame.h);
-            // Rings close in and let go of a drop, because this rain rises.
-            self.ring(cam, x, y, 1.0 + (1.0 - t) * 5.0, (t * 170.0) as i32);
+            self.ring(cam, x, y, 1.0 + t * 5.0, ((1.0 - t) * 130.0) as i32);
         }
     }
 
@@ -1111,8 +1138,67 @@ impl Scene {
             },
             Mover::Toy(t) => {
                 let (x, y) = (t.x - cam.0, t.y - cam.1);
-                self.shadow(x + 1, y, (t.shadow - t.lift / 4).max(3));
+                if t.shadow > 0 {
+                    self.shadow(x + 1, y, (t.shadow - t.lift / 4).max(3));
+                }
                 self.frame.draw(&t.art, x - art_toys::FOOT.0, y - art_toys::FOOT.1 - t.lift, false);
+            }
+        }
+    }
+
+    /// The firefly with its halo, and bubbles that show the light of the sky.
+    fn draw_sparks(&mut self, cam: (i32, i32), view: &View, toys: &[ToyView]) {
+        for s in toys.iter().filter_map(|t| t.spark) {
+            let (x, y) = (s.x - cam.0, s.y - s.up - cam.1);
+            for dy in -13..=13 {
+                for dx in -13..=13i32 {
+                    let far = (dx as f32).hypot(dy as f32);
+                    if far < 13.0 {
+                        self.frame.blend(x + dx, y + dy, 0xFFE884, ((1.0 - far / 13.0).powi(2) * 230.0 * s.bright) as i32);
+                    }
+                }
+            }
+            // Wings that are never still, and a body like a small lamp.
+            let wing = view.clock / 50 % 2;
+            for side in [-1, 1] {
+                self.frame.set(x + side * 2, y - 2 - wing as i32, 0xEAF6FF);
+                self.frame.set(x + side * 3, y - 2 - wing as i32 * 2, 0xC8E2F4);
+            }
+            let body = mix(0xE0A83C, 0xFFFBD2, (s.bright * 256.0) as i32);
+            self.frame.rect(x - 1, y - 1, 3, 3, body);
+            self.frame.set(x, y + 2, body);
+            self.frame.set(x, y - 2, 0x3A2C4E);
+            let ray = 4 + (view.clock / 160 % 3) as i32;
+            if s.bright > 0.7 {
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    self.frame.set(x + dx * ray, y + dy * ray, 0xFFF6C0);
+                }
+            }
+        }
+        for b in toys.iter().flat_map(|t| &t.bubbles) {
+            let (x, y, r) = (b.x - cam.0, b.y - b.up - cam.1, b.size);
+            let tint = [0xBDEBFF, 0xF9C6EA, 0xD6C8FF, 0xC9F7DF][b.tint as usize % 4];
+            if b.burst > 0.0 {
+                let far = r as f32 + b.burst * 5.0;
+                for n in 0..7 {
+                    let a = n as f32 * 0.9;
+                    self.frame.blend(x + (a.cos() * far) as i32, y + (a.sin() * far) as i32, tint, ((1.0 - b.burst) * 256.0) as i32);
+                }
+                continue;
+            }
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    let far = ((dx * dx + dy * dy) as f32).sqrt();
+                    let t = if far > r as f32 + 0.4 { 0 } else if far > r as f32 - 0.8 { 190 } else { 38 };
+                    if t > 0 {
+                        self.frame.blend(x + dx, y + dy, tint, t);
+                    }
+                }
+            }
+            if r > 2 {
+                self.frame.set(x - r / 2, y - r / 2, 0xFFFFFF);
+                self.frame.set(x - r / 2 + 1, y - r / 2, 0xFFFFFF);
+                self.frame.blend(x + r / 2, y + r / 2, 0xFFFFFF, 130);
             }
         }
     }
@@ -1632,6 +1718,14 @@ impl Scene {
             // Pups stay easy to see in the dark.
             lights.extend(pups.iter().map(|p| Light { x: p.x, y: p.y - 16, radius: 36, color: [92, 84, 96] }));
             lights.extend(toys.iter().map(|t| Light { x: t.x, y: t.y - 10, radius: 44, color: [150, 120, 92] }));
+            lights.extend(toys.iter().filter_map(|t| t.spark).map(|s| {
+                let color = [230.0, 196.0, 92.0].map(|c: f32| (c * s.bright) as i32);
+                Light { x: s.x, y: s.y - s.up / 2, radius: 64, color }
+            }));
+            lights.extend(toys.iter().filter_map(|t| Some((t, t.glows?))).map(|(t, ((dx, dy), c))| {
+                let color = [c >> 16 & 255, c >> 8 & 255, c & 255].map(|c| c as i32);
+                Light { x: t.x + dx, y: t.y + dy, radius: 36, color }
+            }));
             for l in &mut lights {
                 // In the harbour they are lit before all others.
                 let strength = if self.warm_at(l.x, l.y) == OWN { (hour.dark * 1.9).min(1.0) } else { hour.dark };
@@ -1768,23 +1862,19 @@ impl Scene {
         });
     }
 
-    /// Rain that falls up: slow drops let go of the lake and rise.
+    /// Soft rain: a few thin drops, hardly brighter than what is behind them.
     fn draw_rain(&mut self, cam: (i32, i32), view: &View) {
-        let count = (view.rain * 170.0) as i32;
+        let count = (view.rain * 80.0) as i32;
         let (w, h) = (self.frame.w + 60, self.frame.h + 40);
         for n in 0..count {
             let r = hash(n, 0, 103) as i32 & 0xFF_FFFF;
-            let rise = (view.clock as f32 * (0.10 + (n % 5) as f32 * 0.014)) as i32;
-            let y = (r / 900 - rise - cam.1).rem_euclid(h) - 20;
-            let sway = ((view.clock as f32 / 900.0 + n as f32).sin() * 3.0) as i32;
-            let x = (r % w + sway - cam.0).rem_euclid(w) - 30;
-            let color = [0xE3F1FF, 0xFFDCEB, 0xD9CCFF][n as usize % 3];
-            let long = 3 + n % 4;
-            for k in 0..long {
-                self.frame.blend(x, y + k, color, 190 - k * 150 / long);
+            let fall = (view.clock as i64 * (17 + n as i64 % 5 * 2) / 100) as i32;
+            let y = (r / 900 + fall - cam.1).rem_euclid(h) - 20;
+            // The wind leans it a little.
+            let x = (r % w - fall / 4 - cam.0).rem_euclid(w) - 30;
+            for k in 0..5 {
+                self.frame.blend(x + k / 4, y - k, 0xB9CBEA, 74 - k * 12);
             }
-            self.frame.blend(x - 1, y + 1, color, 90);
-            self.frame.blend(x + 1, y + 1, color, 90);
         }
     }
 }

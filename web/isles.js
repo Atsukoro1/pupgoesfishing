@@ -201,7 +201,7 @@ function paintLand() {
   });
   const next = levels[level + 1];
   const short = next ? next[1] - coins : 0;
-  write(landWords, !next ? "As large as an isle can be!" : short > 0 ? `${number(short)} coins to go` : "More room to build");
+  write(landWords, !next ? "As large as an isle can be!" : short > 0 ? `${number(short)} to go` : "More room to build");
   grow.hidden = !next;
   if (next && grow.dataset.level !== String(level)) {
     grow.dataset.level = level;

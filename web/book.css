@@ -191,3 +191,6 @@ dialog.book[open] { transform: none; }
 }
 @media (max-height: 559px) { .called { font-size: 24px; line-height: 28px; } .tally + .quiet { display: none; } }
 @media (max-height: 370px) { .pool { min-height: 84px; } .level { margin: 0; } }
+
+/* A finger needs more room than the small cross takes. */
+@media (pointer: coarse) { .book .find button { position: relative; } .book .close::after, .book .find button::after { content: ""; position: absolute; inset: -6px -4px; } }

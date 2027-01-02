@@ -90,7 +90,7 @@ body:not(.hooked) #act, .menu #act, .building #act, .hooked:not(.menu) #paw { di
   content: ""; position: absolute; left: calc(var(--tail, 88px) - 8px); bottom: -8px; width: 16px; height: 10px; background: var(--tail-art) center / 16px 10px no-repeat;
 }
 #speech > div:first-child { display: flex; align-items: center; }
-#say, #say:focus { flex: 1 1 auto; width: 100%; min-height: 38px; padding: 4px 10px 6px; border-image: none; filter: none; }
+#say, #say:focus { flex: 1 1 auto; width: 100%; min-height: 38px; max-height: 128px; padding: 6px 10px 6px; outline: none; border: 0; border-image: none; filter: none; line-height: 22px; overflow: hidden auto; scrollbar-width: none; }
 #speech #send { min-height: 38px; width: 40px; margin: -2px 0 0; }
 #emotebar { display: none; justify-content: space-between; padding: 0 4px; }
 .talking #emotebar { display: flex; }
@@ -162,14 +162,18 @@ body:has(.ask) #hint { visibility: hidden; }
 }
 
 /* A keyboard on the screen stands where the log was, so that goes up, and ends
-   above the bubble. What else hangs there waits until all is said. */
+   above the bubble, with room for the dots of somebody who writes. What else
+   hangs there waits until all is said. */
 @media (pointer: coarse), (max-width: 760px), (max-height: 520px) and (orientation: landscape) {
   .talking #chat { top: calc(10px + var(--top)); bottom: auto; flex-direction: column-reverse; }
-  .talking #chatlog { max-height: clamp(66px, calc(var(--speech, 210px) - 20px), 240px); }
+  .talking #chatlog { max-height: clamp(66px, calc(var(--speech, 210px) - 50px), 240px); }
   .talking :is(#gamesign, #holds), .building.talking #purse { visibility: hidden; }
+  /* The log says the same, in the same place. */
+  .talking .tag:not(.trader) .bubble:not(.writes) { visibility: hidden; }
   .talking #speech { width: min(344px, calc(100vw / var(--zoom) - 16px)); }
   #speech #say, #speech #send, #emotebar button, #emotebar button:is(:hover, :active):not(:disabled) { min-height: 44px; }
-  #speech #send { flex: none; width: 44px; }
+  #speech #say { padding-top: 11px; }
+  #speech #send { flex: none; align-self: flex-end; width: 44px; }
   #emotebar button, #emotebar button:is(:hover, :active):not(:disabled) { flex: 1 1 0; }
 }
 
@@ -203,3 +207,12 @@ body:has(.ask) #hint { visibility: hidden; }
 @media (pointer: coarse) { #answers kbd { display: none; } #answers button { min-height: 44px; } }
 /* What the trader says is in its bubble. The log keeps it for later. */
 body:not(.talking) #chatlog .trader { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* A phone on its side: what was said ends where the bubble begins. */
+@media (max-height: 520px) and (orientation: landscape) {
+  .talking #chat { width: max(150px, calc(50vw / var(--zoom) - 196px)); }
+  #speech #say { max-height: 62px; }
+}
+
+/* Behind a window nothing looks out below its frame. */
+body:has(dialog:modal) :is(#chat, #hint, #purse, #paw, #plank, #speech) { visibility: hidden; }

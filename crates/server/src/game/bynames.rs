@@ -27,6 +27,14 @@ pub(super) struct Notes {
 }
 
 impl Session {
+    /// The bynames that follow from the book and the tallies.
+    fn reached(&self) -> Vec<u8> {
+        let mut rows = byname::from_book(self.log.values());
+        let all = byname::milestones(self.log.values(), &self.tallies);
+        rows.extend(all.into_iter().filter(|m| m.1 >= m.2).map(|m| m.0));
+        rows
+    }
+
     pub(super) fn profile(&self) -> Profile {
         Profile {
             byname: self.byname.filter(|row| self.bynames.contains(row)).unwrap_or(byname::NONE),
@@ -57,11 +65,25 @@ impl Game {
         }
     }
 
+    /// A pup has done once more what leads to a byname. A song counts by its length.
+    pub(super) fn count(&mut self, id: u32, row: u8, song: Option<u32>, now: u64) {
+        let Some(s) = self.players.get_mut(&id) else { return };
+        let mine = &mut s.tallies[row as usize];
+        let count = song.map_or(mine.saturating_add(1), |notes| notes.max(*mine));
+        if count == *mine {
+            return;
+        }
+        *mine = count;
+        saved("a tally", self.db.save_tally(s.account, row, count));
+        self.send(id, &ServerMsg::Tally { row, count });
+        self.from_book(id, now);
+    }
+
     /// What follows from the book is there without a word when a pup comes that
     /// caught its fish before there were bynames.
     pub(super) fn earn_from_book(&mut self, id: u32) {
         let Some(s) = self.players.get_mut(&id) else { return };
-        for row in byname::from_book(s.log.values()) {
+        for row in s.reached() {
             if s.bynames.insert(row) {
                 saved("a byname", self.db.save_byname(s.account, row, 0, None));
             }
@@ -101,10 +123,10 @@ impl Game {
         }
     }
 
-    /// The book has changed.
+    /// The book has changed, or one of the tallies.
     pub(super) fn from_book(&mut self, id: u32, now: u64) {
         let Some(s) = self.players.get(&id) else { return };
-        for row in byname::from_book(s.log.values()) {
+        for row in s.reached() {
             self.earn(id, row, None, now);
         }
     }
@@ -474,5 +496,30 @@ mod tests {
         g.handle(a.id, ClientMsg::PullIn, T0 + 60_000);
         step(&mut g, T0 + LONG_MS);
         assert!(!has(&g, a.id, byname::FIVE_MINUTES), "it was there after a minute");
+    }
+
+    #[test]
+    fn counting_brings_bynames_and_is_kept() {
+        let mut g = game();
+        let (mut a, mut b) = (join(&mut g, "", "Biscuit", T0), join(&mut g, "", "Mochi", T0));
+        let code = code_of(&mut a);
+        b.read();
+        for n in 0..10 {
+            g.count(a.id, byname::TOGETHER, None, T0 + n);
+        }
+        let row = byname::milestones(&[], &[10, 0, 0, 0]).iter().find(|m| m.1 == 10).unwrap().0;
+        assert_eq!(earned(&mut b), [(a.id, row, String::new())]);
+        // A shorter song changes nothing.
+        g.count(a.id, byname::SONG, Some(7), T0);
+        g.count(a.id, byname::SONG, Some(4), T0);
+        a.read();
+        g.leave(a.id, T0 + 20);
+        let mut a = join(&mut g, &code, "", T0 + 30);
+        let counts: Vec<_> = a.read().into_iter().filter_map(|m| match m {
+            ServerMsg::Tally { row, count } => Some((row, count)),
+            _ => None,
+        }).collect();
+        assert_eq!(counts, [(byname::TOGETHER, 10), (byname::SONG, 7)]);
+        assert!(g.players[&a.id].bynames.contains(&row));
     }
 }

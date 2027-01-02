@@ -35,6 +35,8 @@ let greeted = -Infinity;
 
 const trader = () => TRADERS[shop];
 export const isInside = () => shop >= 0;
+/** What to do in a shop, until the pup has stood at a counter once. */
+export const hint = (touch) => (saved.get("traded") ? "" : `${touch ? "Tap" : "Click"} the trader to talk, or the door to leave.`);
 /** "Pups at the tailor's", for the signs of windows. */
 export const placeName = (n) => `at ${TRADERS[n].place}`;
 /** The shop behind the number of a place, or -1. As in room.rs. */
@@ -118,6 +120,8 @@ export function onTrader({ what, id }) {
   } else if (what === "ask") {
     const before = asked;
     asked = true;
+    saved.set("traded", 1);
+    $("#hint").textContent = "";
     // Whoever was greeted just now has the word already.
     if (!before && !game.isSpeaking() && performance.now() - greeted > 9000) say(any(trader().asked));
   } else if (what === "tea" && id === game.me()) {

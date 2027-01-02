@@ -84,7 +84,15 @@
 .aboutme .trophies { flex-wrap: wrap; margin: 0; }
 .aboutme .trophies .quiet { flex: 1 1 200px; }
 .mytitles { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 10px; }
-.mytitle { justify-content: center; min-height: 52px; }
+.mytitle, .mytitle[aria-pressed="true"] { justify-content: center; min-height: 52px; }
+/* What comes next by counting, and how far it is. */
+.ahead { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 12px 18px; }
+.ahead h3 { grid-column: 1 / -1; margin: 6px 0 -4px; }
+.milestone { display: grid; gap: 3px; }
+.milestone b { font-weight: inherit; }
+.milestone small { display: flex; justify-content: space-between; gap: 10px; color: var(--ink-soft); }
+.milestone small span { white-space: nowrap; }
+.way { height: 8px; background: linear-gradient(var(--sun) 0 0) 0 / calc(var(--done) * 100%) 100% no-repeat #7b475233; box-shadow: inset 0 2px 0 0 #5a304033; }
 .riddle { color: var(--ink-soft); }
 .riddle i { font-style: normal; color: var(--ink); }
 
@@ -98,6 +106,7 @@
 .till .buy { width: 162px; }
 .till .main { width: 92px; }
 .till:not(.due) .bill, .till:not(.due) button:not(.main), .till.free .purse, .till.away > :not(.lost) { visibility: hidden; }
+.till.same .main { visibility: hidden; }
 .till .lost { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 2px 14px 8px; text-align: center; line-height: 20px; border-image: var(--button-coral) 8 fill / 16px; }
 .till.away .lost { display: flex; }
 /* Once is enough. */
@@ -295,10 +304,11 @@ body:has(#creator[open] .away) #offline { display: none; }
   .choices { grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); gap: 8px; }
   .choice canvas { margin: 0 -4px; }
   .easel { grid-template-columns: max-content minmax(0, 1fr); gap: 10px 12px; }
-  .easel .pixels { --cell: clamp(28px, calc((100cqh - 32px) / 5), 40px); }
+  .easel .pixels { --cell: clamp(26px, min(calc((100cqh - 32px) / 5), calc((100cqw - 224px) / 5)), 40px); grid-row: 1 / 3; }
   .inks { grid-template-columns: repeat(4, minmax(0, 1fr)); justify-content: stretch; }
+  .easel .inks .ink { height: 34px; }
   .easel .row { gap: 4px; flex-wrap: nowrap; }
-  .easel .row button { flex: 1; min-height: 44px; padding-left: 6px; padding-right: 6px; }
+  .easel .row button { flex: 1 1 auto; min-height: 44px; padding-left: 3px; padding-right: 3px; }
 
   .picking .list { display: none; }
   .picking .till { visibility: hidden; }

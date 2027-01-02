@@ -19,7 +19,10 @@ pub const CAGE: u8 = 7;
 /// A seat in the boat of one of them, see `boat`.
 pub const RIDE: u8 = 8;
 
-pub const DEEDS: [Deed; 9] = [
+/// Headphones of a jukebox, see `jukebox`.
+pub const LISTEN: u8 = 9;
+
+pub const DEEDS: [Deed; 10] = [
     Deed { name: "High five", lasts_ms: 1900 },
     Deed { name: "Kiss", lasts_ms: 2700 },
     Deed { name: "Hug", lasts_ms: 3000 },
@@ -29,6 +32,7 @@ pub const DEEDS: [Deed; 9] = [
     Deed { name: "Leash", lasts_ms: 1900 },
     Deed { name: "Cage", lasts_ms: 2100 },
     Deed { name: "Ride", lasts_ms: 1 },
+    Deed { name: "Headphones", lasts_ms: 1 },
 ];
 
 /// How long an offer stands.

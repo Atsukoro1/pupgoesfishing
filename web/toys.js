@@ -143,6 +143,13 @@ export function onToy(e) {
   if (e.owner === me && e.kind === BOOMBOX && before?.kind !== BOOMBOX) show(me);
   if (e.rolls !== undefined && before?.kind === e.kind && before.rolls !== e.rolls) return "rolled";
   if (turn) return "turn";
+  // The games in which everybody runs or sings along.
+  if (before?.kind !== e.kind) return e.held === me ? "held" : undefined;
+  if (e.held === me && before.held !== me) return "held";
+  if (e.awake && !before.awake) return "opened";
+  if (before.awake && !e.awake && e.won) return "won";
+  if (e.over && !before.over) return "sung";
+  if (e.sings && !before.sings) return "sings";
 }
 
 export function onGone(owner) {
@@ -167,6 +174,7 @@ export function boombox(isMuted) {
   return best;
 }
 
+export const kindOf = (owner) => out.get(owner)?.kind;
 export const isNear = (toy) => pup.far_from(toy.x, toy.y) < 260;
 
 // --- the shelf -----------------------------------------------------------------------
@@ -204,9 +212,10 @@ function buildShop() {
   fill(shop, "Toys",
     shelf.game,
     el("div.shelf", {}, shelf.toys),
-    el("div.toycard", {}, el("div", {}, shelf.name, shelf.about), shelf.act),
-    el("div.row.shopnote", {}, el("div.purse", {}, icon("coin"), shelf.purse),
-      shelf.note));
+    el("div.counted", {},
+      el("div.toycard", {}, el("div", {}, shelf.name, shelf.about), shelf.act),
+      el("div.row.shopnote", {}, el("div.purse", {}, icon("coin"), shelf.purse),
+        shelf.note)));
 }
 
 /** What the large button does with a toy. */

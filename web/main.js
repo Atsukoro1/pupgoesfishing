@@ -12,6 +12,7 @@ import * as creator from "./creator.js";
 import * as book from "./book.js";
 import * as options from "./options.js";
 import * as sound from "./sound.js";
+import * as jukebox from "./jukebox.js";
 import * as isles from "./isles.js";
 import * as boats from "./boats.js";
 import * as build from "./build.js";
@@ -40,7 +41,7 @@ const state = {
   whose: null,
   /** Whether a fish has the float of the player's own pup. */
   floatOut: false,
-  /** id: { who, name, voice, about, tag, label, bubble, saying, byname, fresh },
+  /** id: { who, name, voice, about, tag, label, bubbles, saying, writes, byname, fresh },
    *  the last two are the title under the name and one that is just being written. */
   pups: new Map(),
   /** The `who` of pups that are not to be heard; `id` changes every visit. */
@@ -171,11 +172,13 @@ function placeTags() {
     spell(keeper);
     talking = true;
   }
+  const now = performance.now();
   for (const [id, p] of state.pups) {
     if (p.tag.hidden === seen.has(id)) p.tag.hidden = !seen.has(id);
     if (p.saying) spell(p);
     if (p.fresh) writeTitle(id, p);
-    talking ||= !!p.saying;
+    if (p.writes && now > p.writes.until) stopsWriting(p);
+    talking ||= !!(p.saying || p.writes);
   }
   spreadNames();
   const box = placeSpeech();
@@ -188,8 +191,8 @@ function placeTags() {
 
 /** The trader of the shop where the player is. It talks like a pup, but it is
  *  none of those who are counted, named and muted. */
-const keeper = { bubble: el("span.bubble", { hidden: true }), saying: null, x: 0, y: 0, voice: TRADERS[0].voice };
-keeper.tag = el("div.tag.trader", { hidden: true }, keeper.bubble);
+const keeper = { bubbles: [], saying: null, writes: null, x: 0, y: 0, voice: TRADERS[0].voice };
+keeper.tag = el("div.tag.trader", { hidden: true });
 keeper.at = { node: keeper.tag, left: NaN, top: NaN };
 tags.append(keeper.tag);
 
@@ -321,32 +324,41 @@ function placeSpeech() {
   return { x, bottom: bottom + 36 * size.scale, width, height };
 }
 
-/** Where pups sit close together, older bubbles make room for new ones, and all
- *  of them for the one that is being written. */
+/** Newer bubbles are right over the heads, older ones of the same pup stand on
+ *  top of them. Where pups sit close together they make room for each other, and
+ *  all of them for the one that is being written. */
 function stackBubbles(box) {
   const placed = box ? [box] : [];
-  const talking = [keeper, ...state.pups.values()].filter((p) => p.saying && !p.tag.hidden);
-  for (const p of talking.sort((a, b) => b.saying.since - a.saying.since)) {
-    const { width, height } = p.saying.box;
+  const all = [keeper, ...state.pups.values()].filter((p) => !p.tag.hidden)
+    .flatMap((p) => [...(p.writes ? [p.writes] : []), ...p.bubbles].map((it, n) => ({ p, it, n })));
+  /** Where the next bubble of a pup ends at the lowest. */
+  const over = new Map();
+  for (const { p, it, n } of all.sort((a, b) => b.it.since - a.it.since)) {
+    const { width, height } = it.box;
+    // Only the lowest has a tail, which needs some room.
+    const gap = n ? 3 : 8;
     const inTheWay = (bottom) => placed.find((o) => Math.abs(o.x - p.x) < (o.width + width) / 2 + 4
-      && bottom > o.bottom - o.height - 8 && bottom - height - 8 < o.bottom);
+      && bottom > o.bottom - o.height - gap && bottom - height - 8 < o.bottom);
     // The highest place where the whole bubble is still on the screen.
     const highest = height + 36 * size.scale + 6;
     // And the lowest, for a pup right below the edge.
-    let bottom = Math.max(Math.min(p.y, innerHeight + 36 * size.scale - 14), highest);
-    for (let o = inTheWay(bottom); o; o = inTheWay(bottom)) bottom = o.bottom - o.height - 8;
+    let bottom = over.get(p) ?? Math.max(Math.min(p.y, innerHeight + 36 * size.scale - 14), highest);
+    for (let o = inTheWay(bottom); o; o = inTheWay(bottom)) bottom = o.bottom - o.height - gap;
     // An older one without any room left can still be read in the log.
     const full = bottom < highest;
-    if (p.saying.full !== full) p.bubble.style.visibility = full ? "hidden" : "";
-    p.saying.full = full;
+    if (it.full !== full) it.node.style.visibility = full ? "hidden" : "";
+    it.full = full;
+    if (it.older !== n > 0) it.node.classList.toggle("older", n > 0);
+    it.older = n > 0;
+    over.set(p, bottom - height - 3);
     if (full) continue;
     placed.push({ x: p.x, bottom, width, height });
-    if (p.saying.up !== p.y - bottom) p.bubble.style.setProperty("--up", `${p.y - bottom}px`);
-    p.saying.up = p.y - bottom;
+    if (it.up !== p.y - bottom) it.node.style.setProperty("--up", `${p.y - bottom}px`);
+    it.up = p.y - bottom;
     const half = width / 2 + 6;
-    const over = Math.round(Math.max(0, half - p.x) - Math.max(0, p.x + half - innerWidth));
-    if (p.saying.over !== over) p.bubble.style.setProperty("--over", `${over}px`);
-    p.saying.over = over;
+    const aside = Math.round(Math.max(0, half - p.x) - Math.max(0, p.x + half - innerWidth));
+    if (it.aside !== aside) it.node.style.setProperty("--over", `${aside}px`);
+    it.aside = aside;
   }
 }
 
@@ -401,6 +413,7 @@ setInterval(() => {
     hours = pup.hours();
     showGoal();
   }
+  jukebox.tune();
   sound.setBoombox(toys.boombox((id) => !net.online() || isMuted(id)));
 }, 500);
 
@@ -529,11 +542,41 @@ new MutationObserver((list) => {
   releaseKeys();
 }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"] });
 
+/** What is explained only once, as soon as it is needed. */
+const explained = new Set();
+function explain(what, text) {
+  if (explained.has(what)) return;
+  explained.add(what);
+  toast(text);
+}
+
+/** News of the toys with which everybody plays who is around. */
+function playAlong(news, e) {
+  const [STICK, FIREFLY] = [5, 8];
+  const name = (id) => (id === state.me ? "You" : state.pups.get(id)?.name ?? "Somebody");
+  if (news === "held" && e.kind === STICK) explain("stick", touch.matches ? "Tap your pup to throw the stick." : "Press Space to throw the stick.");
+  if (news === "held" && e.kind === FIREFLY) explain("held", "You have the firefly. Run!");
+  if (news === "opened") explain("firefly", "Catch the firefly! Whoever has it when it falls asleep wins.");
+  if (news === "sings") explain("song", `Listen, then ${touch.matches ? "tap" : "click"} the mushrooms in the same order.`);
+  if (news === "won") {
+    addChat(name(e.won), "kept the firefly until it fell asleep.", "news");
+    if (e.won === state.me) toast("It fell asleep on you. You win!");
+  }
+  if (news === "sung" && e.notes > 0) {
+    toast(`${e.notes} ${e.notes === 1 ? "note" : "notes"}! ${e.notes >= e.best ? "That is the longest song so far." : `The longest song here had ${e.best}.`}`);
+  }
+}
+
+/** So many messages of one pup can be read over its head at once. */
+const MOST_BUBBLES = 3;
+
 /** Shows a message over the pup, which babbles it letter by letter. */
 function speak(id, message) {
   const p = id === rooms.TRADER ? keeper : state.pups.get(id);
   if (!p) return 0;
-  hush(p);
+  // A trader says one thing at a time. Others may go on before all is read.
+  if (p === keeper) hush(p);
+  else finish(p);
   const spoken = plan(message, p.voice);
   const stop = !p.tag.hidden && sound.say(spoken, p.voice, {
     pan: Math.max(-0.7, Math.min(0.7, (p.x / innerWidth - 0.5) * 1.4)),
@@ -542,13 +585,17 @@ function speak(id, message) {
   // The whole message takes its place at once, so that the bubble does not
   // jump about; the letters still to come are only invisible.
   const [said, rest] = [el("span"), el("span.unsaid", {}, message)];
-  p.bubble.replaceChildren(said, rest);
-  p.bubble.hidden = false;
+  const node = el("span.bubble", {}, said, rest);
+  p.tag.prepend(node);
+  const since = performance.now();
+  const until = since + spoken.long * 1000 + 3500 + message.length * 45;
   p.saying = {
-    box: p.bubble.getBoundingClientRect(),
-    letters: [...message], times: spoken.times, shown: 0, said, rest, stop,
-    since: performance.now(), until: spoken.long * 1000 + 3500 + message.length * 45,
+    node, box: node.getBoundingClientRect(), letters: [...message], times: spoken.times, shown: 0, said, rest, stop, since,
+    // They go in the order in which they came.
+    until: Math.max(until, (p.bubbles[0]?.until ?? 0) + 400),
   };
+  p.bubbles.unshift(p.saying);
+  for (const old of p.bubbles.splice(MOST_BUBBLES)) old.node.remove();
   pup.talk(id, spoken.long * 1000);
   // Somebody out of sight is only heard writing.
   if (!stop && id !== state.me) sound.play("chat");
@@ -556,24 +603,53 @@ function speak(id, message) {
 }
 
 function spell(p) {
-  const { letters, times, said, rest, since, until } = p.saying;
-  const now = performance.now() - since;
-  if (now > until) return hush(p);
+  const now = performance.now();
+  while (p.bubbles.at(-1)?.until < now) p.bubbles.pop().node.remove();
+  if (!p.bubbles.length) return hush(p);
+  const { letters, times, said, rest, since } = p.saying;
   let shown = p.saying.shown;
-  while (shown < letters.length && times[shown] * 1000 <= now) shown++;
+  while (shown < letters.length && times[shown] * 1000 <= now - since) shown++;
   if (shown === p.saying.shown) return;
   p.saying.shown = shown;
   said.textContent = letters.slice(0, shown).join("");
   rest.textContent = letters.slice(shown).join("");
 }
 
-/** Takes the bubble away and stops the voice. */
-function hush(p) {
-  const stop = p.saying?.stop;
-  p.saying = null;
+/** The pup stops babbling, and what it was about to say can be read at once. */
+function finish(p) {
+  if (!p.saying) return;
+  const { stop, letters, said, rest } = p.saying;
   // Nobody hears pups that are out of sight, so there may be nothing to stop.
   if (stop) stop();
-  p.bubble.hidden = true;
+  p.saying.shown = letters.length;
+  said.textContent = letters.join("");
+  rest.textContent = "";
+}
+
+/** Takes the bubbles away and stops the voice. */
+function hush(p) {
+  finish(p);
+  for (const { node } of p.bubbles) node.remove();
+  p.bubbles = [];
+  p.saying = null;
+  stopsWriting(p);
+}
+
+/** Three dots over a pup that writes, as long as it was heard of lately. */
+const WRITING_MS = 6000;
+function writing(p) {
+  const since = performance.now();
+  if (!p.writes) {
+    const node = el("span.bubble.writes", { "aria-hidden": "true" }, el("i"), el("i"), el("i"));
+    p.tag.prepend(node);
+    p.writes = { node, box: node.getBoundingClientRect(), since };
+  }
+  p.writes.until = since + WRITING_MS;
+}
+
+function stopsWriting(p) {
+  p?.writes?.node.remove();
+  if (p) p.writes = null;
 }
 
 /** The moon comes up behind the fish, right over the pup that caught it, and
@@ -807,9 +883,8 @@ function onPlayer(e) {
   let p = state.pups.get(e.id);
   if (!p) {
     const name = el("span.name");
-    const said = el("span.bubble", { hidden: true });
     const byname = el("span.byname.out");
-    p = { tag: el("div.tag", { hidden: true }, said, name, byname), label: name, byname, bubble: said, saying: null, fresh: null, x: 0, y: 0 };
+    p = { tag: el("div.tag", { hidden: true }, name, byname), label: name, byname, bubbles: [], saying: null, writes: null, fresh: null, x: 0, y: 0 };
     p.at = { node: p.tag, left: NaN, top: NaN };
     tags.append(p.tag);
     state.pups.set(e.id, p);
@@ -847,6 +922,7 @@ function forgetPups() {
 
 function onWelcome(e) {
   forgetPups();
+  jukebox.greet();
   const typed = net.joined();
   lastTyped = "";
   if (e.code || (typed && typed !== saved.get("code"))) options.forgetVoice();
@@ -1003,6 +1079,7 @@ const handlers = {
   profile: onProfile,
   refused(e) {
     net.stop();
+    jukebox.clear();
     build.lost();
     isles.forgetInvitations();
     forgetPups();
@@ -1077,9 +1154,16 @@ const handlers = {
   chat(e) {
     if (isMuted(e.id)) return;
     addChat(state.pups.get(e.id)?.name ?? "Somebody", e.text);
+    stopsWriting(state.pups.get(e.id));
     speak(e.id, e.text);
     if (document.hidden) state.unread += 1;
     showTitle();
+  },
+  writes(e) {
+    const p = state.pups.get(e.id);
+    if (!p || isMuted(e.id)) return;
+    if (e.on) writing(p);
+    else stopsWriting(p);
   },
   toy(e) {
     const news = toys.onToy(e);
@@ -1088,6 +1172,7 @@ const handlers = {
       // Not before the dice have come to rest.
       setTimeout(() => addChat(who, `rolled ${e.faces[0]} and ${e.faces[1]}.`, "news"), 750);
     }
+    if (news && news !== "turn" && toys.isNear(e)) playAlong(news, e);
     if (news === "turn" && document.hidden) state.turn = true;
     showTitle();
   },
@@ -1120,7 +1205,8 @@ const handlers = {
     if (level > 0.05) sound.play(`sleeper_${e.what}`, { pan: Math.max(-0.7, Math.min(0.7, pup.side_of(e.x) / 260)), level });
   },
   toygone: (e) => toys.onGone(e.owner),
-  toyopen: (e) => toys.show(e.owner),
+  toyopen: (e) => jukebox.press(e.owner) || toys.show(e.owner),
+  room: (e) => jukebox.onRoom(e),
   weather(e) {
     state.raining = e.raining;
     showGoal();
@@ -1199,7 +1285,7 @@ function showActions() {
   $("#act b").textContent = name;
   // Until the first fish it says what to do.
   const learns = !book.caught();
-  $("#hint").textContent = !state.playing || now || !learns || rooms.isInside() ? "" : wait ? "Good! Now wait until something bites..."
+  $("#hint").textContent = !state.playing || now ? "" : rooms.isInside() ? rooms.hint(touch.matches) : !learns ? "" : wait ? "Good! Now wait until something bites..."
     : touch.matches ? "Tap the water to throw your line in!" : "Click the water or press Space to throw your line in!";
   const press = touch.matches ? "Tap" : "Space or click";
   $("#call").textContent = state.reel ? state.pulled ? "Something rarer took the line!" : learns ? `${press} when the float is in the gold!` : "" : state.bite ? `${biteCall()}${learns ? ` ${press}!` : ""}` : "";
@@ -1266,6 +1352,8 @@ $("#speech").onsubmit = (e) => {
   // On a phone the keyboard stays for the next message.
   const more = touch.matches && say.value.trim();
   say.value = "";
+  // The message itself ended the writing for everybody else.
+  wrote = 0;
   showSend();
   if (!more) hushed();
 };
@@ -1273,8 +1361,33 @@ $("#speech").onsubmit = (e) => {
 /** Not every phone has a key that sends. */
 function showSend() {
   $("#send").hidden = !touch.matches || !say.value.trim();
+  // The bubble grows with what is written, so that all of it can be read.
+  say.style.height = "auto";
+  say.style.height = `${say.scrollHeight}px`;
 }
-say.addEventListener("input", showSend);
+say.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing) return;
+  e.preventDefault();
+  $("#speech").requestSubmit();
+});
+say.addEventListener("input", () => {
+  // A message is one line, also when it was copied from several.
+  if (say.value.includes("\n")) say.value = say.value.replace(/\s*\n\s*/g, " ");
+  showSend();
+  tellWriting(Boolean(say.value.trim()));
+});
+
+/** When the others were last told that the player writes, 0 while they think
+ *  it does not. They only learn that, and never what is written. */
+let wrote = 0;
+const TELL_MS = 2500;
+function tellWriting(on) {
+  const now = performance.now();
+  if (!net.online() || (on ? wrote && now - wrote < TELL_MS : !wrote)) return;
+  wrote = on ? now : 0;
+  pup.writes(on);
+  net.pump();
+}
 say.addEventListener("focus", () => {
   start.add("talking");
   // Who writes needs the room and not the menu.
@@ -1287,6 +1400,7 @@ say.addEventListener("focus", () => {
 let marking = false;
 chatlog.addEventListener("pointerdown", (e) => { marking = e.pointerType === "mouse"; });
 function saidAll() {
+  tellWriting(false);
   start.remove("talking");
   cover();
   requestAnimationFrame(toEnd);
@@ -1332,6 +1446,7 @@ showSound();
 const openOptions = () => options.open({ onSound: showSound, askCode });
 book.connect({ raining: () => state.raining, onNews: plank.setNews });
 const windows = { creator: () => openCreator(), book: book.open, toys: toys.open, people: openPeople, isles: () => isles.open(), options: openOptions };
+jukebox.connect({ me: () => state.me, run, leave: () => world.focus(), isJukebox: (owner) => toys.kindOf(owner) === 9, news: (who, text) => addChat(who, text, "news") });
 toys.connect((id) => state.pups.get(id)?.name ?? "Somebody");
 plank.connect({
   choose(name) {
@@ -1702,10 +1817,10 @@ addEventListener("keydown", (e) => {
   // Space and Enter keep working on a button reached with Tab.
   const reels = e.code === "Space" && (state.bite || state.reel) && !state.alone;
   if (e.repeat || (e.target.matches("button") && !reels && (e.code === "Space" || e.code === "Enter"))) return;
-  const digit = /^(?:Digit|Numpad)([1-8])$/.exec(e.code);
+  const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   if (digit || WINDOW_KEYS[key] || key === "KeyH") plank.close();
-  if (digit && together.isOpen() && !together.isOpen(state.me)) together.choose(digit[1] - 1);
-  else if (digit) rooms.answer(digit[1] - 1) || run("emote", digit[1] - 1);
+  if (digit && together.isOpen() && !together.isOpen(state.me)) together.choose(digit[1] === "9" ? 9 : digit[1] - 1);
+  else if (digit?.[1] < 9) rooms.answer(digit[1] - 1) || run("emote", digit[1] - 1);
   else if (WINDOW_KEYS[key]) windows[WINDOW_KEYS[key]]();
   else if (SHORTCUTS[key]) SHORTCUTS[key]();
   else return;

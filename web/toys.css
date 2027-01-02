@@ -3,13 +3,20 @@
 /* The browser would let the words of a window be selected. */
 #toys, #toy { user-select: none; }
 #toys { width: 760px; }
-.shelf { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0 6px; padding: 0 6px 20px; background: var(--shelf) bottom / 80px 24px repeat-x; }
+/* A board under every row. */
+.shelf { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px 0; padding: 0 0 24px; background: var(--shelf) 0 calc(50% - 12px) / 80px 24px repeat-x, var(--shelf) 0 100% / 80px 24px repeat-x; }
+.shelf .toy { flex: 0 0 20%; }
 .toy, .toy:active:not(:disabled), .toy[aria-pressed="true"] { position: relative; flex-direction: column; min-height: 0; padding: 26px 0 0; border-image: none; }
 /* No room is kept for tags that are not there. */
 .shelf:not(:has(.notmine, .isout)) .toy { padding-top: 0; }
 .toy canvas { width: 120px; height: 120px; margin-bottom: -2px; }
 .toy:hover canvas { transform: translateY(-4px); }
 .toy[aria-pressed="true"] canvas { filter: drop-shadow(0 -2px 0 var(--sun)) drop-shadow(0 2px 0 var(--sun)) drop-shadow(2px 0 0 var(--sun)) drop-shadow(-2px 0 0 var(--sun)); }
+/* The corners tell what is looked at, as they do everywhere else. */
+.toy[aria-pressed="true"]::after { content: ""; position: absolute; inset: -6px 8px 2px; border-image: var(--corners) 8 / 16px; pointer-events: none; }
+/* Not over the tag with the price. */
+.toy:is(.notmine, .isout)[aria-pressed="true"]::after { top: 24px; }
+.counted { display: flex; flex-direction: column; gap: 14px; }
 .toy.notmine canvas { filter: brightness(0.86) saturate(0.6); }
 .toy.notmine[aria-pressed="true"] canvas { filter: brightness(0.86) saturate(0.6) drop-shadow(0 -2px 0 var(--sun)) drop-shadow(0 2px 0 var(--sun)) drop-shadow(2px 0 0 var(--sun)) drop-shadow(-2px 0 0 var(--sun)); }
 .price { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px 3px 16px; line-height: 20px; border-image: var(--tag) 5 5 5 9 fill / 10px 10px 10px 18px; }
@@ -191,15 +198,13 @@ body:has(.hold):is([data-toy="sheet"], [data-toy="side"]) #asks { top: calc(72px
 /* --- small screens --- */
 
 @media (max-width: 760px) {
-  .shelf {
-    display: flex; flex-wrap: wrap; justify-content: center; gap: 24px 0; padding: 0 0 22px;
-    background: var(--shelf) 0 98px / 80px 24px repeat-x, var(--shelf) 0 100% / 80px 24px repeat-x;
-  }
-  .toy, .toy:active:not(:disabled), .toy[aria-pressed="true"], .shelf:not(:has(.notmine, .isout)) .toy { flex: 0 0 33%; padding-top: 20px; }
-  .toy canvas { width: 80px; height: 80px; }
+  .shelf { background: var(--shelf) 0 calc(33.333% - 16px) / 80px 24px repeat-x, var(--shelf) 0 calc(66.667% - 8px) / 80px 24px repeat-x, var(--shelf) 0 100% / 80px 24px repeat-x; }
+  .toy, .toy:active:not(:disabled), .toy[aria-pressed="true"], .shelf:not(:has(.notmine, .isout)) .toy { flex: 0 0 25%; padding-top: 20px; }
+  .toy canvas { width: 80px; height: 80px; margin-inline: -6px; }
   .toycard { grid-template-columns: 1fr; gap: 12px; }
   .running { flex-wrap: wrap; justify-content: center; text-align: center; }
   .toycard > div { min-height: 72px; }
+  .shopnote p { display: none; }
 }
 @media (max-width: 760px) and (orientation: portrait) {
   #gamesign { right: auto; left: calc(8px + var(--left, 0px)); max-width: calc(100vw - 16px); text-align: left; }
@@ -208,7 +213,13 @@ body:has(.hold):is([data-toy="sheet"], [data-toy="side"]) #asks { top: calc(72px
   #gamesign { right: calc(8px + var(--right, 0px)); max-width: 240px; text-align: left; }
 }
 @media (max-height: 520px) {
-  #toys .inside { gap: 8px; }
+  /* What is looked at and its button stand beside the shelf. */
+  #toys { width: 760px; max-width: calc(100vw - 4px - var(--left, 0px) - var(--right, 0px)); }
+  #toys .inside { display: grid; grid-template-columns: minmax(0, 1fr) 196px; align-items: start; gap: 8px 14px; padding: 18px 8px 8px; }
+  #toys .running { grid-column: 1 / -1; }
+  .counted { position: sticky; top: 0; gap: 8px; }
+  .toycard { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .toycard .quiet { line-height: 19px; }
   .toy, .toy:active:not(:disabled), .toy[aria-pressed="true"] { padding-top: 14px; }
   .toy canvas { width: 80px; height: 80px; }
   .shopnote p { display: none; }
